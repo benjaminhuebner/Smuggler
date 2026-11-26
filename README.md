@@ -25,7 +25,7 @@ Files you download arrive with a hidden `com.apple.quarantine` attribute. That t
 
 - *"…is an app downloaded from the Internet. Are you sure you want to open it?"*
 - *"…cannot be opened because the developer cannot be verified."*
-- *"…is damaged and can’t be opened. You should move it to the Trash."* — which usually means nothing is damaged at all, only that the app is not signed the way Gatekeeper expects.
+- *"…is damaged and can’t be opened. You should move it to the Trash."* That usually means nothing is damaged at all, only that the app is not signed the way Gatekeeper expects.
 
 The usual fix is a command copied from a forum post:
 
@@ -65,7 +65,7 @@ Smuggler does the same thing by drag and drop. It removes that one attribute, wr
 
 ## What it touches
 
-Exactly one attribute, on the files you point it at. Nothing is moved, copied, renamed or altered in content, and nothing is opened unless you pick *Remove Quarantine and Open*, which asks first. Removing the tag gives the same approval macOS asks you for the first time you open a file — Smuggler just lets you give it up front.
+Exactly one attribute, on the files you point it at. Nothing is moved, copied, renamed or altered in content, and nothing is opened unless you pick *Remove Quarantine and Open*, which asks first. Removing the tag gives the same approval macOS asks you for the first time you open a file. Smuggler just lets you give it up front.
 
 Two refusals are deliberate:
 
@@ -79,7 +79,13 @@ Two refusals are deliberate:
 
 Smuggler needs **macOS 26** or later.
 
-Download `Smuggler.dmg` from the [releases page](https://github.com/benjaminhuebner/Smuggler/releases/latest), open it and drag Smuggler to `/Applications`. The app is signed with a Developer ID and notarized, and it updates itself through Sparkle. In Settings (<kbd>⌘,</kbd>) you choose whether it looks for updates on its own and whether it installs them without asking.
+Download `Smuggler.dmg` from the [releases page](https://github.com/benjaminhuebner/Smuggler/releases/latest), open it and drag Smuggler to `/Applications`. Or install it with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask benjaminhuebner/tap/smuggler
+```
+
+Homebrew fetches that same `Smuggler.dmg`. The app is signed with a Developer ID and notarized, and it updates itself through Sparkle, whichever way you installed it. In Settings (<kbd>⌘,</kbd>) you choose whether it looks for updates on its own and whether it installs them without asking.
 
 For the Finder menu, open System Settings → General → Login Items & Extensions and switch Smuggler on under Finder extensions.
 
@@ -106,7 +112,7 @@ Found a bug or have a question? Use the [support form](https://smuggler.benjamin
 
 ## Built with
 
-Smuggler is a SwiftUI app in two bundles that share an app group: the unsandboxed app and a sandboxed FinderSync extension. That split is not optional — `removexattr()` on arbitrary paths requires no sandbox, and Finder extensions are always sandboxed. Third-party dependencies:
+Smuggler is a SwiftUI app in two bundles that share an app group: the unsandboxed app and a sandboxed FinderSync extension. That split is not optional: `removexattr()` on arbitrary paths requires no sandbox, and Finder extensions are always sandboxed. Third-party dependencies:
 
 | Dependency | What it's for |
 | --- | --- |
