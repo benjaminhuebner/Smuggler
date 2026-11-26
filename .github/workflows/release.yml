@@ -107,3 +107,14 @@ jobs:
       contents: write
     uses: ./.github/workflows/appcast.yml
     secrets: inherit
+
+  homebrew:
+    needs: appcast
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # The tap reads the new version from the appcast itself; this token can only start workflows there.
+      - name: Update the Homebrew tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: gh api --method POST repos/benjaminhuebner/homebrew-tap/actions/workflows/bump.yml/dispatches -f ref=main
