@@ -1,5 +1,7 @@
 <div align="center">
 
+**English** · [Deutsch](README.de.md)
+
 <img src="Docs/icon.png" width="128" alt="Smuggler app icon">
 
 <picture>
