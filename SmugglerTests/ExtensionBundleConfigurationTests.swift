@@ -11,8 +11,8 @@ import Testing
 
 @Suite("Finder extension bundle configuration")
 struct ExtensionBundleConfigurationTests {
+    private static let sandboxKey = "com.apple.security.app-sandbox"
     private static let readOnlyKey = "com.apple.security.temporary-exception.files.absolute-path.read-only"
-    private static let readWriteKey = "com.apple.security.temporary-exception.files.absolute-path.read-write"
 
     private let appexURL = Bundle.main.builtInPlugInsURL?.appending(path: "SmugglerFinderExtension.appex")
 
@@ -23,16 +23,21 @@ struct ExtensionBundleConfigurationTests {
         #expect(appex.infoDictionary?["CFBundleDisplayName"] as? String == "Smuggler")
     }
 
-    @Test("The extension may read every path but write none outside its app group")
-    func sandboxExceptionIsReadOnly() throws {
+    @Test("The extension declares the sandbox, read access to every path and its app group, and nothing else")
+    func declaredEntitlementsAreMinimal() throws {
         let declared = try declaredEntitlements()
+
+        #expect(Set(declared.keys) == [Self.sandboxKey, Self.readOnlyKey, "com.apple.security.application-groups"])
+        #expect(declared[Self.sandboxKey] as? Bool == true)
+        #expect(declared[Self.readOnlyKey] as? [String] == ["/"])
+    }
+
+    @Test("The signed extension is sandboxed and holds no entitlement to write files")
+    func signedExtensionCannotWriteFiles() throws {
         let signed = try signedEntitlements(of: try #require(appexURL))
 
-        #expect(declared["com.apple.security.app-sandbox"] as? Bool == true)
-        #expect(declared[Self.readOnlyKey] as? [String] == ["/"])
-        #expect(declared[Self.readWriteKey] == nil)
-        #expect(signed["com.apple.security.app-sandbox"] as? Bool == true)
-        #expect(signed[Self.readWriteKey] == nil)
+        #expect(signed[Self.sandboxKey] as? Bool == true)
+        #expect(!signed.keys.contains { $0.contains("read-write") })
     }
 
     // Debug signing adds a read-only "/" exception of its own, so only the source

@@ -36,17 +36,14 @@ struct WalkExecutorTests {
             running.notify(queue: .main) { continuation.resume() }
         }
 
-        let probe = Task.detached { () -> Bool in
-            try? await Task.sleep(for: .milliseconds(10))
-            return true
-        }
-        #expect(await probe.value)
+        // Runs on the cooperative pool: starved, it only returns once the walks time out.
+        await Task.detached {}.value
 
         for _ in walks {
             release.signal()
         }
         for walk in walks {
-            // Released by its timeout means the probe had to wait for this walk's thread.
+            // Released by its timeout means the pool task had to wait for this walk's thread.
             #expect(await walk.value)
         }
     }

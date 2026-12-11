@@ -12,6 +12,7 @@ private let logger = Logger(
 // queue main-thread" assertion in Finder — the extension then shows no menu.
 final class FinderSync: FIFinderSync {
     private static let containingAppURL = ContainingApp.url(containing: Bundle.main.bundleURL)
+    private static let probeLimit = 100
 
     override init() {
         super.init()
@@ -31,9 +32,10 @@ final class FinderSync: FIFinderSync {
             return NSMenu(title: "")
         }
         let urls = FIFinderSyncController.default().selectedItemURLs() ?? []
-        // Menu construction runs synchronously inside Finder — don't getxattr
-        // the whole selection just for a count.
-        let hasQuarantinedItem = urls.contains(where: { Self.hasQuarantine($0) })
+        // Menu construction runs synchronously inside Finder, and every probe is a
+        // syscall a network volume answers slowly. A selection past the limit gets
+        // the menu unprobed; the app then says which items had nothing to remove.
+        let hasQuarantinedItem = urls.count > Self.probeLimit || urls.contains(where: { Self.hasQuarantine($0) })
         logger.debug(
             "menu(for:) kind=\(menuKind.rawValue) selection=\(urls.count) quarantined=\(hasQuarantinedItem)")
 

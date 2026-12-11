@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    # A newer push to a pull request replaces its run; main and a release always finish theirs.
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: SwiftLint
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          git ls-files -z '*.swift' | xargs -0 swiftlint lint --strict --quiet
+
+      - name: swift-format
+        run: git ls-files -z '*.swift' | xargs -0 xcrun swift-format lint --strict
+
+      # Signed to run locally: the runner holds no certificate, and the tests read the
+      # entitlements the build signs into the Finder extension.
+      - name: Build and test
+        run: |
+          xcodebuild test -project Smuggler.xcodeproj -scheme Smuggler -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" -resultBundlePath "$RUNNER_TEMP/Smuggler.xcresult" \
+            -quiet CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: Smuggler.xcresult
+          path: ${{ runner.temp }}/Smuggler.xcresult
+          retention-days: 7

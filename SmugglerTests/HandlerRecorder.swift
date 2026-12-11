@@ -22,8 +22,6 @@ final class HandlerRecorder {
     var authorizeCount = 0
     var notifiedBatches: [[FileItem]] = []
     var failureNotifications = 0
-    var statusAtTerminate: FileStatus?
-    var injectedSecondBatch = false
     var quitPromptCount = 0
     var windowReopenCount = 0
     var sessionStaysCount = 0

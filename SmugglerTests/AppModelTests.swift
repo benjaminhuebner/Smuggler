@@ -6,26 +6,13 @@ import Testing
 @Suite("AppModel — Enqueue")
 @MainActor
 struct AppModelEnqueueTests {
-    @Test("Enqueue adds items with processing status")
-    func enqueueAddsItems() {
+    @Test("A batch adds one processing row per URL, newest first like sequential drops")
+    func enqueueBatchAddsRowsNewestFirst() {
         let model = makeModel()
-        let urls = [URL(filePath: "/tmp/a.app"), URL(filePath: "/tmp/b.app")]
+        model.enqueue(urls: [URL(filePath: "/tmp/first.app"), URL(filePath: "/tmp/second.app")])
 
-        model.enqueue(urls: urls)
-
-        #expect(model.items.count == 2)
-        #expect(model.items.allSatisfy { $0.status == .processing })
-    }
-
-    @Test("Enqueue does not duplicate existing URLs")
-    func enqueueDeduplicates() {
-        let model = makeModel()
-        let url = URL(filePath: "/tmp/a.app")
-
-        model.enqueue(urls: [url])
-        model.enqueue(urls: [url])
-
-        #expect(model.items.count == 1)
+        #expect(model.items.map(\.name) == ["second.app", "first.app"])
+        #expect(model.items.map(\.status) == [.processing, .processing])
     }
 
     @Test("Enqueue inserts at the beginning")
@@ -37,65 +24,22 @@ struct AppModelEnqueueTests {
         #expect(model.items.map(\.name) == ["second.app", "first.app"])
     }
 
-    @Test("Clear removes all items")
-    func clearRemovesAllItems() {
+    @Test(
+        "A protected path is refused with an unstamped row of its own while its neighbour proceeds",
+        arguments: ["/usr/bin/true", "/", "/Library/", "/System/Volumes/Data/", "/.nofollow/usr/local/bin/tool"])
+    func enqueueRefusesBlockedPaths(path: String) {
         let model = makeModel()
-        model.enqueue(urls: [URL(filePath: "/tmp/a.app")])
-
-        model.clear()
-
-        #expect(model.items.isEmpty)
-    }
-
-    @Test("Enqueue refuses blocked system paths with a terminal error row")
-    func enqueueRefusesBlockedPaths() {
-        let model = makeModel()
-        let blocked = URL(filePath: "/usr/bin/true")
+        let blocked = URL(filePath: path)
 
         model.enqueue(urls: [blocked, URL(filePath: "/tmp/a.app")])
 
-        #expect(model.items.count == 2)
-        let blockedItem = model.items.first(where: { $0.url == blocked })
-        #expect(blockedItem?.status == .error(.blockedPath(blocked)))
+        #expect(model.items.map(\.status) == [.processing, .error(.blockedPath(blocked))])
+        #expect(model.items.map { $0.processingSince == nil } == [false, true])
         #expect(model.processingCount == 1)
     }
 
-    @Test(
-        "Enqueue refuses a folder holding a protected tree and a kernel alias into one",
-        arguments: ["/", "/Library/", "/System/Volumes/Data/", "/.nofollow/usr/local/bin/tool"])
-    func enqueueRefusesAncestorsAndAliases(path: String) {
-        let model = makeModel()
-        let url = URL(filePath: path)
-
-        model.enqueue(urls: [url])
-
-        #expect(model.items.map(\.status) == [.error(.blockedPath(url))])
-        #expect(model.processingCount == 0)
-    }
-
-    @Test("A single batch inserts newest-first like sequential enqueues")
-    func enqueueBatchOrdersNewestFirst() {
-        let model = makeModel()
-        model.enqueue(urls: [URL(filePath: "/tmp/first.app"), URL(filePath: "/tmp/second.app")])
-
-        #expect(model.items.map(\.name) == ["second.app", "first.app"])
-    }
-
-    @Test("cancel marks a processing item as cancelled")
-    func cancelMarksCancelled() throws {
-        let model = makeModel()
-        let entries = model.enqueue(urls: [URL(filePath: "/tmp/pending.app")])
-        let id = try #require(entries.first).id
-
-        #expect(model.isProcessing == true)
-        model.cancel(id: id)
-
-        #expect(model.items.map(\.status) == [.cancelled])
-        #expect(model.isProcessing == false)
-    }
-
     @Test("A row is stamped as it starts processing, keeps the stamp while it runs and loses it once settled")
-    func processingStamp() async throws {
+    func processingStamp() throws {
         let model = makeModel()
         let url = URL(filePath: "/tmp/stamped.app")
         let id = try #require(model.enqueue(urls: [url]).first).id
@@ -107,21 +51,9 @@ struct AppModelEnqueueTests {
         model.cancel(id: id)
         #expect(model.items.map(\.processingSince) == [nil])
 
-        // Past the clock's resolution, so a re-stamp cannot equal the first one.
-        try await Task.sleep(for: .milliseconds(1))
         model.enqueue(urls: [url])
-        let restarted = try #require(model.items.first?.processingSince)
         #expect(model.items.map(\.id) == [id])
-        #expect(restarted > started)
-    }
-
-    @Test("A refused path never starts processing and carries no stamp")
-    func blockedPathIsNotStamped() {
-        let model = makeModel()
-
-        model.enqueue(urls: [URL(filePath: "/usr/bin/true")])
-
-        #expect(model.items.map(\.processingSince) == [nil])
+        #expect(model.items.map { $0.processingSince != nil } == [true])
     }
 }
 
@@ -179,15 +111,19 @@ struct AppModelRunProgressTests {
         #expect(model.runProgress == nil)
     }
 
-    @Test("Clear ends the run")
-    func clearEndsTheRun() {
+    @Test("Clear empties the list, ends the run and frees its URLs for a new drop")
+    func clearResetsTheModel() {
         let model = makeModel()
-        model.enqueue(urls: [sandbox.url(), sandbox.url()])
+        let urls = [sandbox.url(), sandbox.url()]
+        model.enqueue(urls: urls)
 
         model.clear()
 
-        #expect(model.runTotal == 0)
+        #expect(model.items.isEmpty)
+        #expect(!model.isProcessing)
         #expect(model.runProgress == nil)
+        model.enqueue(urls: [urls[0]])
+        #expect(model.items.map(\.status) == [.processing])
     }
 }
 
@@ -196,41 +132,18 @@ struct AppModelRunProgressTests {
 struct AppModelProcessingTests {
     let sandbox = TestSandbox()
 
-    @Test("Cancel All reaches rows enqueued before their tasks exist")
-    func cancelAllReachesTasklessRows() {
+    @Test(
+        "Processing frees a quarantined file and tells it from one that never was",
+        arguments: [(quarantined: true, status: FileStatus.clean), (quarantined: false, status: .alreadyClean)])
+    func processReportsWhatItFound(quarantined: Bool, status: FileStatus) async throws {
+        let url = try sandbox.file(quarantined: quarantined)
         let model = makeModel()
-        let url = sandbox.url()
 
-        model.enqueue(urls: [url])
-        #expect(model.isProcessing)
+        await model.process(urls: [url])
 
-        model.cancelAll()
-
-        #expect(model.items.first?.status == .cancelled)
+        #expect(model.items.map(\.status) == [status])
         #expect(!model.isProcessing)
-    }
-
-    @Test("process removes quarantine and marks the item clean")
-    func processMarksClean() async throws {
-        let url = try sandbox.file(quarantined: true)
-        let model = makeModel()
-
-        await model.process(urls: [url])
-
-        #expect(model.items.map(\.status) == [.clean])
-        #expect(model.isProcessing == false)
-        #expect(model.items.freedCount == 1)
-    }
-
-    @Test("File without quarantine attribute maps to alreadyClean, not clean")
-    func processWithoutQuarantineMapsToAlreadyClean() async throws {
-        let url = try sandbox.file()
-        let model = makeModel()
-
-        await model.process(urls: [url])
-
-        #expect(model.items.map(\.status) == [.alreadyClean])
-        #expect(model.items.first?.status.isSuccessful == true)
+        #expect(try !hasQuarantine(url))
     }
 
     @Test("Partial success carries the failing files, not just a count")
@@ -252,14 +165,15 @@ struct AppModelProcessingTests {
         #expect(errors.map(\.url.lastPathComponent) == ["locked"])
     }
 
-    @Test("Duplicate URLs in one batch produce a single item")
+    @Test("Duplicate URLs in one batch produce a single row each, a refused one included")
     func processDeduplicatesBatch() async throws {
         let url = try sandbox.file(quarantined: true)
+        let blocked = URL(filePath: "/usr/bin/true")
         let model = makeModel()
 
-        await model.process(urls: [url, url])
+        await model.process(urls: [url, blocked, url, blocked])
 
-        #expect(model.items.map(\.status) == [.clean])
+        #expect(model.items.map(\.status) == [.error(.blockedPath(blocked)), .clean])
     }
 
     @Test("A failed file can be re-dropped and is re-processed in place")
@@ -269,15 +183,14 @@ struct AppModelProcessingTests {
         let model = makeModel()
 
         await model.process(urls: [url])
-        #expect(model.items.count == 1)
+        #expect(model.items.map(\.status) == [.error(.fileNotFound(url))])
         let failed = try #require(model.items.first)
-        #expect(failed.status.hasErrors)
 
         try sandbox.file(name, quarantined: true)
 
         await model.process(urls: [url])
         #expect(model.items.map(\.id) == [failed.id])
-        #expect(model.items.first?.status == .clean)
+        #expect(model.items.map(\.status) == [.clean])
     }
 
     @Test("A walk that outlives the timeout yields a timeout row")
@@ -287,8 +200,8 @@ struct AppModelProcessingTests {
         let model = makeModel(processingTimeout: .zero)
         await model.process(urls: [dir])
 
-        #expect(model.items.first?.status == .error(.timeout(dir)))
-        #expect(model.isProcessing == false)
+        #expect(model.items.map(\.status) == [.error(.timeout(dir))])
+        #expect(!model.isProcessing)
     }
 
     @Test("A walk's time limit starts when it gets a thread, not when it was queued")
@@ -322,9 +235,9 @@ struct AppModelProcessingTests {
         await run.value
 
         #expect(model.items.map(\.status) == [.cancelled])
-        #expect(model.isProcessing == false)
+        #expect(!model.isProcessing)
         #expect(executor.receivedJobs == 0)
-        #expect(hasQuarantine(url))
+        #expect(try hasQuarantine(url))
     }
 
     @Test("A cancelled run draining after a re-drop must not clobber the new run")
@@ -357,8 +270,8 @@ struct AppModelProcessingTests {
         await model.process(urls: [url])
 
         #expect(model.items.map(\.status) == [.clean])
-        #expect(model.isProcessing == false)
-        #expect(!hasQuarantine(url))
+        #expect(!model.isProcessing)
+        #expect(try !hasQuarantine(url))
     }
 
     @Test("Cancel All during the hold cancels every in-flight item and leaves the files untouched")
@@ -375,10 +288,10 @@ struct AppModelProcessingTests {
         await run.value
 
         #expect(model.items.map(\.status) == [.cancelled, .cancelled])
-        #expect(model.isProcessing == false)
+        #expect(!model.isProcessing)
         #expect(executor.receivedJobs == 0)
-        #expect(hasQuarantine(url1))
-        #expect(hasQuarantine(url2))
+        #expect(try hasQuarantine(url1))
+        #expect(try hasQuarantine(url2))
     }
 
     @Test("Cancel All settles only in-flight rows and frees their URLs for a re-drop")

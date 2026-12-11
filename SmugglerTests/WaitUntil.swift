@@ -12,10 +12,10 @@ import Testing
 
 @MainActor
 func waitUntil(
-    timeout: Duration = .seconds(5),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: @MainActor () -> Bool
 ) async throws {
+    let timeout = Duration.seconds(5)
     let start = ContinuousClock.now
     while !condition() {
         guard ContinuousClock.now - start <= timeout else {

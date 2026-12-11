@@ -14,14 +14,15 @@ import Testing
 @MainActor
 struct AppModelBatchHandoverTests {
     let sandbox = TestSandbox()
+    let recorder = HandlerRecorder()
 
     @Test("A handover that cannot be read is reported instead of passing as an empty request")
     func unreadableBatchNotifiesFailure() async throws {
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true).value
+        model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true)
 
+        try await model.settle()
         #expect(recorder.confirmations.isEmpty)
         #expect(recorder.failureNotifications == 1)
         #expect(recorder.notifiedBatches.isEmpty)
@@ -32,33 +33,33 @@ struct AppModelBatchHandoverTests {
     @Test("A failed handover behind a queued successor reports without quitting")
     func unreadableBatchDefersToQueuedSuccessor() async throws {
         let real = try sandbox.file(quarantined: true)
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        let failing = model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true)
-        let successor = model.handleIncomingRequest([real])
-        await failing.value
-        await successor.value
+        model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true)
+        model.handleIncomingRequest([real])
 
         try await model.settle()
         #expect(recorder.failureNotifications == 1)
         #expect(recorder.terminateCount == 0)
-        #expect(model.items.first?.status == .clean)
+        #expect(model.items.map(\.status) == [.clean])
     }
 
     @Test("A failed handover that launched the app does not quit over work dropped into the window")
     func unreadableBatchKeepsSessionForDroppedWork() async throws {
         let dropped = try sandbox.file(quarantined: true)
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, minimumProcessingDuration: .milliseconds(400))
+        // Holds the dropped file's walk, so it is still in flight when the request ends.
+        let executor = GatedExecutor()
+        let model = makeModel(recorder: recorder, walkExecutor: executor)
 
         let drop = Task { await model.process(urls: [dropped]) }
-        try await waitUntil { model.isProcessing }
-        await model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true).value
+        try await waitUntil { executor.receivedJobs == 1 }
+        model.handleIncomingRequest([], quitAfter: true, batchName: UUID().uuidString, isColdLaunch: true)
 
+        try await model.settle()
         #expect(recorder.failureNotifications == 1)
         #expect(recorder.terminateCount == 0)
         #expect(recorder.sessionStaysCount == 1)
+        executor.open()
         await drop.value
         #expect(model.items.map(\.status) == [.clean])
         #expect(recorder.terminateCount == 0)
@@ -70,10 +71,9 @@ struct AppModelBatchHandoverTests {
         let blocked = URL(filePath: "/usr/bin/\(UUID().uuidString)")
         let batchStore = ServiceBatchStore(containerURL: sandbox.root)
         let batch = try #require(batchStore.write(paths: [real, blocked].map { $0.path(percentEncoded: false) }))
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true, batchStore: batchStore)
 
-        await model.handleIncomingRequest([], batchName: batch).value
+        model.handleIncomingRequest([], batchName: batch)
 
         try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [real])])
@@ -88,10 +88,9 @@ struct AppModelBatchHandoverTests {
         let batchStore = ServiceBatchStore(containerURL: sandbox.root)
         let token = try #require(tokenStore.issueToken())
         let batch = try #require(batchStore.write(paths: [url.path(percentEncoded: false)]))
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true, tokenStore: tokenStore, batchStore: batchStore)
 
-        await model.handleIncomingRequest([], quitAfter: true, token: token, batchName: batch, isColdLaunch: true).value
+        model.handleIncomingRequest([], quitAfter: true, token: token, batchName: batch, isColdLaunch: true)
 
         try await model.settle()
         #expect(recorder.confirmations.isEmpty)
@@ -107,13 +106,13 @@ struct AppModelBatchHandoverTests {
         let batch = try #require(batchStore.write(paths: [url.path(percentEncoded: false)]))
         let batchFile = sandbox.root.appending(path: "ServiceBatches").appending(path: batch)
         let model = makeModel(confirming: true, batchStore: batchStore)
+        try #require(FileManager.default.fileExists(atPath: batchFile.path(percentEncoded: false)))
 
         let release = model.parkRequestQueue()
-        let task = model.handleIncomingRequest([], batchName: batch)
+        model.handleIncomingRequest([], batchName: batch)
 
         try await waitUntil { !FileManager.default.fileExists(atPath: batchFile.path(percentEncoded: false)) }
         release.finish()
-        await task.value
         try await model.settle()
         #expect(model.items.map(\.status) == [.clean])
     }

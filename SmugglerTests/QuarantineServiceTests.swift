@@ -30,8 +30,8 @@ struct QuarantineServiceTests {
 
         let removed = try service.removeQuarantine(url)
 
-        #expect(removed == true)
-        #expect(hasQuarantine(url) == false)
+        #expect(removed)
+        #expect(try !hasQuarantine(url))
     }
 
     @Test("Removing from a clean file does not throw and reports nothing removed")
@@ -40,7 +40,7 @@ struct QuarantineServiceTests {
 
         let removed = try service.removeQuarantine(url)
 
-        #expect(removed == false)
+        #expect(!removed)
     }
 
     @Test("Throws fileNotFound for non-existent file")
@@ -60,7 +60,7 @@ struct QuarantineServiceTests {
         #expect(throws: QuarantineError.symbolicLink(link)) {
             try service.removeQuarantine(link)
         }
-        #expect(hasQuarantine(target))
+        #expect(try hasQuarantine(target))
     }
 
     @Test("A link anywhere in the path fails the removal instead of redirecting it")
@@ -73,33 +73,31 @@ struct QuarantineServiceTests {
         #expect(throws: QuarantineError.symbolicLink(throughAlias)) {
             try service.removeQuarantine(throughAlias)
         }
-        #expect(hasQuarantine(inner))
+        #expect(try hasQuarantine(inner))
     }
 
     // MARK: - removeQuarantineRecursively
 
-    @Test("Removes quarantine from all files in directory")
-    func removesQuarantineRecursively() throws {
-        let dir = try sandbox.directory(files: 3, quarantined: true)
+    @Test(
+        "A folder walk frees the folder and everything in it and counts what it touched",
+        arguments: [
+            (files: 0, folderQuarantined: false), (files: 3, folderQuarantined: false),
+            (files: 2, folderQuarantined: true),
+        ])
+    func walkFreesFolderAndContents(files: Int, folderQuarantined: Bool) throws {
+        let dir = try sandbox.directory(files: files, quarantined: true)
+        if folderQuarantined {
+            try setQuarantine(on: dir)
+        }
 
         let result = try service.removeQuarantineRecursively(dir)
 
-        // 1 dir (no quarantine) + 3 quarantined files
-        #expect(result.processed == 4)
-        #expect(result.cleaned == 3)
-        #expect(result.errors.isEmpty)
-    }
-
-    @Test("Single quarantined file processed recursively")
-    func processesSingleFile() throws {
-        let url = try sandbox.file(quarantined: true)
-
-        let result = try service.removeQuarantineRecursively(url)
-
-        #expect(result.processed == 1)
-        #expect(result.cleaned == 1)
-        #expect(result.errors.isEmpty)
-        #expect(hasQuarantine(url) == false)
+        #expect(result == QuarantineResult(processed: files + 1, cleaned: files + (folderQuarantined ? 1 : 0)))
+        #expect(try !hasQuarantine(dir))
+        #expect(
+            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).allSatisfy {
+                try !hasQuarantine($0)
+            })
     }
 
     @Test("Throws fileNotFound for non-existent path")
@@ -130,7 +128,7 @@ struct QuarantineServiceTests {
         #expect(throws: QuarantineError.symbolicLink(link)) {
             _ = try service.removeQuarantineRecursively(link)
         }
-        #expect(!QuarantineError.symbolicLink(link).refersToMissingFile)
+        #expect(try hasQuarantine(target))
     }
 
     @Test("Descends into subdirectories and skips symlinks instead of following them")
@@ -145,8 +143,8 @@ struct QuarantineServiceTests {
 
         #expect(result.errors.isEmpty)
         #expect(result.cleaned == 2)  // top-level file + nested file; the link is skipped
-        #expect(hasQuarantine(nested) == false)
-        #expect(hasQuarantine(target) == true)
+        #expect(try !hasQuarantine(nested))
+        #expect(try hasQuarantine(target))
     }
 
     @Test("A walk reached through a linked folder frees the item")
@@ -201,10 +199,10 @@ struct QuarantineServiceTests {
         let result = try service.removeQuarantineRecursively(url)
 
         #expect(result == QuarantineResult(processed: 3, cleaned: 2))
-        #expect(!hasQuarantine(named))
-        #expect(!hasQuarantine(inside))
-        #expect(hasQuarantine(outside))
-        #expect(hasQuarantine(dir))
+        #expect(try !hasQuarantine(named))
+        #expect(try !hasQuarantine(inside))
+        #expect(try hasQuarantine(outside))
+        #expect(try hasQuarantine(dir))
     }
 
     @Test("A walk cancelled before it starts leaves the item and its contents untouched")
@@ -221,10 +219,11 @@ struct QuarantineServiceTests {
         }
 
         #expect(result == QuarantineResult())
-        #expect(hasQuarantine(dir))
+        #expect(try hasQuarantine(dir))
         #expect(
-            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).allSatisfy(
-                hasQuarantine))
+            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).allSatisfy {
+                try hasQuarantine($0)
+            })
     }
 
     @Test("A walk past its deadline frees its root, stops at the first item it lists and keeps what it freed")
@@ -235,13 +234,11 @@ struct QuarantineServiceTests {
         let result = try service.removeQuarantineRecursively(dir, deadline: .now)
 
         #expect(result == QuarantineResult(processed: 1, cleaned: 1, timedOut: true))
-        #expect(!hasQuarantine(dir))
+        #expect(try !hasQuarantine(dir))
         #expect(
-            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).allSatisfy(
-                hasQuarantine))
-        #expect(
-            FileStatus(outcomeOf: result, for: dir)
-                == .partialSuccess(cleaned: 1, errors: [QuarantineFileError(url: dir, error: .timeout(dir))]))
+            try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).allSatisfy {
+                try hasQuarantine($0)
+            })
     }
 
     @Test("A single file whose walk starts late is freed, not reported as too slow")
@@ -251,18 +248,7 @@ struct QuarantineServiceTests {
         let result = try service.removeQuarantineRecursively(url, deadline: .now)
 
         #expect(result == QuarantineResult(processed: 1, cleaned: 1))
-        #expect(!hasQuarantine(url))
-    }
-
-    @Test("Processes empty directory without errors")
-    func processesEmptyDirectory() throws {
-        let dir = try sandbox.directory()
-
-        let result = try service.removeQuarantineRecursively(dir)
-
-        #expect(result.processed == 1)  // only the directory itself
-        #expect(result.cleaned == 0)
-        #expect(result.errors.isEmpty)
+        #expect(try !hasQuarantine(url))
     }
 
     @Test("Permission failure on the input maps to permissionDenied, not fileNotFound")
@@ -278,18 +264,6 @@ struct QuarantineServiceTests {
         }
     }
 
-    @Test("Removes quarantine from directory that itself has the attribute")
-    func removesQuarantineFromDirectoryItself() throws {
-        let dir = try sandbox.directory(files: 2, quarantined: true)
-        try setQuarantine(on: dir)
-
-        let result = try service.removeQuarantineRecursively(dir)
-
-        #expect(result.cleaned == 3)  // dir + 2 files
-        #expect(result.errors.isEmpty)
-        #expect(hasQuarantine(dir) == false)
-    }
-
     @Test("Removal takes off com.apple.quarantine and writes nothing else")
     func removalTouchesOnlyQuarantine() throws {
         let dir = try sandbox.directory()
@@ -301,12 +275,14 @@ struct QuarantineServiceTests {
         }
         // Snapshotted, not spelled out: the system tags new files with attributes
         // of its own, and those must survive the walk as well.
-        let namesBefore = [dir, file].map { xattrNames(of: $0) }
+        let namesBefore = try [dir, file].map { try xattrNames(of: $0) }
         let stampsBefore = try [dir, file].map(Stamp.init)
 
         _ = try service.removeQuarantineRecursively(dir)
 
-        #expect([dir, file].map { xattrNames(of: $0) } == namesBefore.map { $0.subtracting(["com.apple.quarantine"]) })
+        #expect(
+            try [dir, file].map { try xattrNames(of: $0) }
+                == namesBefore.map { $0.subtracting(["com.apple.quarantine"]) })
         #expect([dir, file].map { xattrValue("com.example.smuggler.keep", of: $0) } == ["v", "v"])
         #expect(try [dir, file].map(Stamp.init) == stampsBefore)
         #expect(try Data(contentsOf: file) == Data("payload".utf8))

@@ -14,7 +14,12 @@ concurrency:
   group: release-${{ github.ref_name }}
 
 jobs:
+  # A tag ships to every installed copy through the update feed, so it passes the same checks as main first.
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: checks
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -61,6 +66,9 @@ jobs:
           name: Smuggler.dmg
           path: ${{ runner.temp }}/release/Smuggler.dmg
           if-no-files-found: error
+          # The image is compressed already, and the release keeps the copy that matters.
+          compression-level: 0
+          retention-days: 14
 
       - name: Remove the signing material
         if: always()
@@ -72,6 +80,7 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -106,11 +115,13 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/appcast.yml
-    secrets: inherit
+    secrets:
+      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   homebrew:
     needs: appcast
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     steps:
       # The tap reads the new version from the appcast itself; this token can only start workflows there.

@@ -3,6 +3,16 @@ import os
 
 nonisolated private let logger = Logger(subsystem: "com.benjaminhuebner.Smuggler", category: "Notifications")
 
+// macOS delivers a notification from the frontmost app without a banner or sound
+// unless its delegate asks for them, and a headless session is frontmost when it posts.
+nonisolated private final class ForegroundPresenter: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+}
+
 // Headless mode (Services / Finder Extension) only — in-app flows show
 // results in the window instead of notifying.
 nonisolated enum NotificationService {
@@ -40,8 +50,11 @@ nonisolated enum NotificationService {
         )
     }
 
+    private static let foregroundPresenter = ForegroundPresenter()
+
     private static func post(title: String, body: String) async {
         let center = UNUserNotificationCenter.current()
+        center.delegate = foregroundPresenter
         let settings = await center.notificationSettings()
 
         guard
@@ -57,17 +70,18 @@ nonisolated enum NotificationService {
         content.body = body
         content.sound = .default
 
-        let request = UNNotificationRequest(
-            identifier: "com.benjaminhuebner.Smuggler.result",
-            content: content,
-            trigger: nil
-        )
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
 
         do {
             try await center.add(request)
         } catch {
             logger.error("Failed to post notification: \(error)")
+            return
         }
+        // macOS 26 shows no banner for a result that reuses a delivered one's identifier,
+        // or arrives while that one is being removed: the last result goes only now.
+        let previous = await center.deliveredNotifications().map(\.request.identifier)
+        center.removeDeliveredNotifications(withIdentifiers: previous.filter { $0 != request.identifier })
     }
 
     // MARK: - Content Building (pure, testable)

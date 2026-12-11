@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let appModel: AppModel
     private let confirmQuit: @MainActor () -> Bool
     private let asksNotificationPermissionAtLaunch: Bool
+    private let activateFinderExtension: @MainActor () async -> Void
 
     // Expiry also needs a window the person can see: a Services request waits behind
     // macOS's own confirmation for as long as the answer takes, with no window up.
@@ -22,12 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appModel: AppModel,
         confirmQuit: @escaping @MainActor () -> Bool,
         asksNotificationPermissionAtLaunch: Bool,
+        activateFinderExtension: @escaping @MainActor () async -> Void,
         hasVisibleMainWindow: @escaping @MainActor () -> Bool,
         coldLaunchGracePeriod: Duration = .seconds(5)
     ) {
         self.appModel = appModel
         self.confirmQuit = confirmQuit
         self.asksNotificationPermissionAtLaunch = asksNotificationPermissionAtLaunch
+        self.activateFinderExtension = activateFinderExtension
         self.hasVisibleMainWindow = hasVisibleMainWindow
         self.coldLaunchGracePeriod = coldLaunchGracePeriod
         super.init()
@@ -37,6 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // effects are wired: a delegate built any other way cannot reach a modal or Sparkle.
     override convenience init() {
         let updater = UpdaterController()
+        // The unit-test host is this app under the shipped bundle ID: a prompt answered
+        // or an extension switched on there would decide both for the installed copy too.
+        let skipsLaunchSetup = UserDefaults.standard.bool(forKey: Self.skipsLaunchSetupKey)
         self.init(
             appModel: AppModel(
                 // Sparkle's prompt and update alerts are windows a quitting session would close
@@ -46,14 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 batchStore: ServiceBatchStore()
             ),
             confirmQuit: ConfirmationAlert.confirmQuitWhileProcessing,
-            // The unit-test host is this app under the shipped bundle ID: a prompt
-            // answered there would decide notifications for the installed copy too.
-            asksNotificationPermissionAtLaunch: !UserDefaults.standard.bool(
-                forKey: "SmugglerSkipsLaunchNotificationPrompt"),
+            asksNotificationPermissionAtLaunch: !skipsLaunchSetup,
+            activateFinderExtension: skipsLaunchSetup ? {} : FinderExtensionActivation.activateIfUndecided,
             hasVisibleMainWindow: { NSApp.windows.contains { $0.isVisible && $0.canBecomeMain } }
         )
         self.updater = updater
     }
+
+    nonisolated static let skipsLaunchSetupKey = "SmugglerSkipsLaunchSetup"
 
     // Lazy so a delegate built in a test never touches Sparkle.
     lazy var updater = UpdaterController()
@@ -73,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowDidBecomeMain(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
+        // Whatever launched the app: a session that only serves a Services request
+        // is as good a moment as a window someone opened.
+        Task { [activateFinderExtension] in await activateFinderExtension() }
 
         completeLaunch(
             isDefaultLaunch: (notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool) ?? true)
@@ -138,8 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        lastClosedWindowCanBecomeMain
+        lastClosedWindowCanBecomeMain || launchRequestNeverCame
     }
+
+    // macOS's Services confirmation is an alert of this app, up before the request
+    // is handed over. Declined, the request never comes, and with the alert gone a
+    // session that has shown and done nothing else would stay in the Dock windowless.
+    private var launchRequestNeverCame: Bool { !isReady && appModel.items.isEmpty }
 
     // Installed by the scene once it exists: a closed SwiftUI window is gone
     // from `NSApp.windows`, so only SwiftUI's own action can bring it back.
@@ -196,19 +210,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         userData: String,
         error errorPointer: AutoreleasingUnsafeMutablePointer<NSString?>
     ) {
-        guard
-            let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-                as? [URL],
-            !urls.isEmpty
-        else {
-            logger.warning("Services handler: no file paths on pasteboard")
-            return
-        }
-        logger.info("Services handler: processing \(urls.count) item(s)")
-
+        let urls =
+            pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         let isColdLaunch = consumeColdLaunch()
-        if !isColdLaunch {
-            bringWindowForward()
+        if urls.isEmpty {
+            // macOS hands the request over without its files once its confirmation sat
+            // unanswered for about half a minute. It still gets the failure notification.
+            logger.warning("Services handler: no file paths on pasteboard")
+        } else {
+            logger.info("Services handler: processing \(urls.count) item(s)")
+            if !isColdLaunch {
+                bringWindowForward()
+            }
         }
         appModel.handleServicesRequest(urls, isColdLaunch: isColdLaunch)
     }

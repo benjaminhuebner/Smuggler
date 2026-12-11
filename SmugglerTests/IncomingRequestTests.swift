@@ -14,44 +14,26 @@ import Testing
 struct IncomingRequestTests {
     let sandbox = TestSandbox()
 
-    @Test("Defaults action to 'open' when missing")
-    func defaultsActionToOpen() throws {
+    @Test("A request naming only a path opens it and does not ask to quit")
+    func bareRequestDefaults() throws {
         let url = try #require(URL(string: "smuggler://process?path=/tmp/a.app"))
-        let request = IncomingRequest(url: url)
+        let request = try #require(IncomingRequest(url: url))
 
-        #expect(request?.action == .open)
+        #expect(request.action == .open)
+        #expect(!request.quitAfter)
     }
 
-    @Test("Defaults quitAfter to false when missing")
-    func defaultsQuitAfterToFalse() throws {
-        let url = try #require(URL(string: "smuggler://process?path=/tmp/a.app"))
-        let request = IncomingRequest(url: url)
-
-        #expect(request?.quitAfter == false)
-    }
-
-    @Test("Returns nil for wrong scheme")
-    func returnsNilForWrongScheme() throws {
-        let url = try #require(URL(string: "https://process?path=/tmp/a.app"))
-        #expect(IncomingRequest(url: url) == nil)
-    }
-
-    @Test("Returns nil for wrong host")
-    func returnsNilForWrongHost() throws {
-        let url = try #require(URL(string: "smuggler://launch?path=/tmp/a.app"))
-        #expect(IncomingRequest(url: url) == nil)
-    }
-
-    @Test("Returns nil when path parameter is missing")
-    func returnsNilForMissingPath() throws {
-        let url = try #require(URL(string: "smuggler://process?action=open"))
-        #expect(IncomingRequest(url: url) == nil)
-    }
-
-    @Test("Rejects unknown action parameter")
-    func rejectsUnknownAction() throws {
-        let url = try #require(URL(string: "smuggler://process?path=/tmp/a.app&action=delete"))
-        #expect(IncomingRequest(url: url) == nil)
+    @Test(
+        "A URL that is not a usable request is rejected",
+        arguments: [
+            (why: "wrong scheme", url: "https://process?path=/tmp/a.app"),
+            (why: "wrong host", url: "smuggler://launch?path=/tmp/a.app"),
+            (why: "no path", url: "smuggler://process?action=open"),
+            (why: "only an empty path", url: "smuggler://process?path=&action=remove"),
+            (why: "unknown action", url: "smuggler://process?path=/tmp/a.app&action=delete"),
+        ])
+    func unusableURLIsRejected(why: String, url: String) throws {
+        #expect(IncomingRequest(url: try #require(URL(string: url))) == nil, "\(why)")
     }
 
     @Test("Parsing keeps blocked paths — refusal happens in the processing pipeline")
@@ -60,21 +42,7 @@ struct IncomingRequestTests {
             URL(string: "smuggler://process?path=/tmp/a.app&path=/usr/bin/true&action=remove"))
         let request = try #require(IncomingRequest(url: url))
 
-        #expect(request.urls.count == 2)
-    }
-
-    @Test("Parses paths without checking existence (validation happens at call site)")
-    func parsesNonExistentPaths() throws {
-        let url = try #require(URL(string: "smuggler://process?path=/nonexistent/\(UUID().uuidString)"))
-        let request = IncomingRequest(url: url)
-        #expect(request != nil)
-        #expect(request?.urls.count == 1)
-    }
-
-    @Test("Rejects a request whose only path value is empty")
-    func rejectsEmptyPathValue() throws {
-        let url = try #require(URL(string: "smuggler://process?path=&action=remove"))
-        #expect(IncomingRequest(url: url) == nil)
+        #expect(request.urls.map { $0.path(percentEncoded: false) } == ["/tmp/a.app", "/usr/bin/true"])
     }
 
     @Test("Drops empty and relative path values but keeps absolute ones")
@@ -98,35 +66,22 @@ struct IncomingRequestTests {
         #expect(IncomingRequest(url: url)?.quitAfter == true)
     }
 
-    @Test("quitAfter treats non-true values as false", arguments: ["false", "False", "0"])
+    @Test("quitAfter treats non-true values as false", arguments: ["false", "False", "0", "yes", ""])
     func quitAfterFalsySpellings(value: String) throws {
         let url = try #require(URL(string: "smuggler://process?path=/tmp/a.app&quitAfter=\(value)"))
         #expect(IncomingRequest(url: url)?.quitAfter == false)
     }
 
-    @Test("Parsing touches no filesystem, so a directory keeps its plain path form")
-    func parsingDoesNotStatPaths() throws {
-        let dir = try sandbox.directory()
-
-        let path = dir.path(percentEncoded: false)
+    @Test("Parsing touches no filesystem; the off-main filter resolves a folder named without a trailing slash")
+    func filterResolvesTheDirectoryFormParsingLeavesPlain() async throws {
+        let path = try sandbox.directory().path(percentEncoded: false)
         let url = try #require(URL(string: "smuggler://process?path=\(path)&action=remove"))
         let request = try #require(IncomingRequest(url: url))
-
-        #expect(!request.urls[0].hasDirectoryPath)
-    }
-
-    @Test("The off-main filter resolves a directory named without a trailing slash")
-    func filterYieldsDirectoryURL() async throws {
-        let dir = try sandbox.directory()
-
-        let path = dir.path(percentEncoded: false)
-        let url = try #require(URL(string: "smuggler://process?path=\(path)&action=remove"))
-        let request = try #require(IncomingRequest(url: url))
+        #expect(request.urls.map(\.hasDirectoryPath) == [false])
 
         let (urls, removableURLs) = await IncomingRequest.resolvedURLs(from: request.urls)
 
-        #expect(urls[0].hasDirectoryPath)
-        #expect(urls[0] == URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL)
+        #expect(urls == [URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL])
         #expect(removableURLs == urls)
     }
 
@@ -186,35 +141,16 @@ struct IncomingRequestTests {
         #expect(IncomingRequest.requestsQuit(url))
     }
 
-    @Test("A batched request resolves to the paths the batch carried")
+    @Test("A batched request resolves to the absolute paths the batch carried")
     func requestedURLsReadsTheBatch() async throws {
         let store = ServiceBatchStore(containerURL: sandbox.root)
         let name = try #require(store.write(paths: ["/tmp/one.app", "relative/skipped", "/tmp/two.dmg"]))
         let url = try #require(URL(string: "smuggler://process?batch=\(name)&action=remove"))
         let request = try #require(IncomingRequest(url: url))
 
-        let resolved = await IncomingRequest.requestedURLs(for: request, batchStore: store)
+        let urls = try #require(await IncomingRequest.requestedURLs(for: request, batchStore: store).urls)
 
-        guard case .urls(let urls) = resolved else {
-            Issue.record("Expected the batch to resolve, got \(resolved)")
-            return
-        }
         #expect(urls.map { $0.path(percentEncoded: false) } == ["/tmp/one.app", "/tmp/two.dmg"])
-    }
-
-    @Test("A request without a batch keeps the paths it carried in the URL")
-    func requestedURLsPassesDirectPathsThrough() async throws {
-        let url = try #require(URL(string: "smuggler://process?path=/tmp/one.app&action=remove"))
-        let request = try #require(IncomingRequest(url: url))
-        let store = ServiceBatchStore(containerURL: nil)
-
-        let resolved = await IncomingRequest.requestedURLs(for: request, batchStore: store)
-
-        guard case .urls(let urls) = resolved else {
-            Issue.record("Expected the direct paths to pass through, got \(resolved)")
-            return
-        }
-        #expect(urls.map { $0.path(percentEncoded: false) } == ["/tmp/one.app"])
     }
 
     @Test("An invented batch name reads as a failed handover, not an empty selection")
@@ -223,14 +159,12 @@ struct IncomingRequestTests {
         let url = try #require(URL(string: "smuggler://process?batch=\(UUID().uuidString)&action=remove"))
         let request = try #require(IncomingRequest(url: url))
 
-        let resolved = await IncomingRequest.requestedURLs(for: request, batchStore: store)
-
-        #expect(resolved.isBatchUnavailable)
+        #expect(await IncomingRequest.requestedURLs(for: request, batchStore: store).urls == nil)
     }
 }
 
 extension RequestedURLs {
-    fileprivate var isBatchUnavailable: Bool {
-        if case .batchUnavailable = self { true } else { false }
+    var urls: [URL]? {
+        if case .urls(let urls) = self { urls } else { nil }
     }
 }

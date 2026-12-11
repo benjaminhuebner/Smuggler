@@ -54,9 +54,9 @@ extension AppModel {
             let (urls, removableURLs) = await IncomingRequest.resolvedURLs(from: requestedURLs)
             guard !Task.isCancelled else { return }
             guard !urls.isEmpty else {
-                // Every path named was gone: no row can say so, and a headless
-                // launch still honors its quit contract.
-                if !requestedURLs.isEmpty { await handlers.notifyFailure() }
+                // Every path named was gone, or none came: no row can say so, and a
+                // headless launch still honors its quit contract.
+                await handlers.notifyFailure()
                 quitIfStillCurrent(quitAfter: quitAfter, requestID: requestID)
                 return
             }

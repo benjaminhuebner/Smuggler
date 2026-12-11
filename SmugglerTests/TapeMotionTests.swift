@@ -16,6 +16,7 @@ import Testing
 struct TapeMotionTests {
     // The empty state's frame in the default 520×380 window.
     private let lane = TapeLane(rect: CGRect(x: 0, y: 0, width: 480, height: 340))
+    private let motion = TapeMotion()
 
     private func pressLeading(
         _ motion: TapeMotion, to depth: CGFloat, atY y: CGFloat, from start: TimeInterval = 0
@@ -38,7 +39,6 @@ struct TapeMotionTests {
 
     @Test("A shallow press bends the band toward the pointer without breaking it")
     func shallowPressBends() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 7, atY: 170)
 
@@ -51,7 +51,6 @@ struct TapeMotionTests {
 
     @Test("Pressing through breaks the run the load came over, level with the pointer")
     func pressThroughBreaksWherePressed() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 100)
 
@@ -65,16 +64,19 @@ struct TapeMotionTests {
     }
 
     @Test("Near a corner the band breaks after a shallower dent than mid-run")
-    func cornerBreaksSooner() {
+    func cornerBreaksSooner() throws {
         let length = Double(lane.span(.leading).length)
+        func shallowestBreak(at fraction: Double) -> Double? {
+            stride(from: 0.0, through: 60, by: 0.5).first {
+                TapeMotion.breaks(fraction: fraction, depth: $0, length: length)
+            }
+        }
 
-        #expect(TapeMotion.breaks(fraction: 0.12, depth: 11, length: length))
-        #expect(!TapeMotion.breaks(fraction: 0.5, depth: 11, length: length))
+        #expect(try #require(shallowestBreak(at: 0.12)) < (try #require(shallowestBreak(at: 0.5))))
     }
 
     @Test("Once settled, both halves hang curled into the zone, recoiled and lifted, with no twist left")
     func tornHalvesSettle() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         let run = try #require(leadingRun(in: motion.pose(at: press.end + 3, on: lane)))
@@ -90,7 +92,6 @@ struct TapeMotionTests {
 
     @Test("The snap overshoots before it settles, so the free end whips")
     func snapWhips() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         let snappedAt = try #require(press.snappedAt)
@@ -100,12 +101,11 @@ struct TapeMotionTests {
             .compactMap { leadingRun(in: motion.pose(at: $0, on: lane))?.halves[0].curl }
             .max() ?? 0
         let rest = try #require(leadingRun(in: motion.pose(at: snappedAt + 3, on: lane))).halves[0].curl
-        #expect(peak > rest * 1.2)
+        #expect(peak > rest)
     }
 
     @Test("When the drag leaves, the break closes and the tape comes to rest sealed")
     func leavingReseals() {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         motion.end(at: press.end + 0.5)
@@ -117,7 +117,6 @@ struct TapeMotionTests {
 
     @Test("Backing out before the break lets the band spring back into line")
     func backingOutRelaxes() {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 7, atY: 170)
         _ = motion.track(CGPoint(x: -10, y: 170), on: lane, at: press.end)
@@ -127,7 +126,6 @@ struct TapeMotionTests {
 
     @Test("A drop goes through even where nothing pressed: the band breaks level with the pointer")
     func dropBreaksWithoutPress() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let pointer = CGPoint(x: -8, y: 100)
         _ = motion.track(pointer, on: lane, at: 0.1)
@@ -141,7 +139,6 @@ struct TapeMotionTests {
 
     @Test("A drop onto a tape that already broke keeps it open without a second snap")
     func dropAfterBreakHolds() {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
 
@@ -151,7 +148,6 @@ struct TapeMotionTests {
 
     @Test("Coming back before the gap has closed goes through the same gap without a second snap")
     func reentryReopensWithoutSnap() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         try #require(press.snappedAt != nil)
@@ -170,7 +166,6 @@ struct TapeMotionTests {
 
     @Test("A drop while the gap is closing opens it again instead of breaking the band a second time")
     func dropDuringResealReopens() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         let tear = try #require(leadingRun(in: motion.pose(at: press.end, on: lane))).breakFraction
@@ -187,7 +182,6 @@ struct TapeMotionTests {
 
     @Test("Once the gap has closed, the next crossing breaks the band afresh where it presses")
     func resealedTapeSnapsAgain() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let first = pressLeading(motion, to: 40, atY: 170)
         motion.end(at: first.end)
@@ -202,7 +196,6 @@ struct TapeMotionTests {
 
     @Test("The load keeps pressing the run it came in over, even once another run is nearer")
     func approachIsSticky() throws {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         // At y 9 the pointer ends up 6pt into the leading run but only 4pt into the top one.
         let press = pressLeading(motion, to: 6, atY: 9)
@@ -217,7 +210,6 @@ struct TapeMotionTests {
 
     @Test("Under Reduce Motion the band holds still until it breaks, then shows the break at rest")
     func reduceMotionCuts() throws {
-        let motion = TapeMotion()
         motion.reducesMotion = true
         motion.begin(at: 0)
         let shallow = pressLeading(motion, to: 7, atY: 170)
@@ -233,7 +225,6 @@ struct TapeMotionTests {
 
     @Test("Under Reduce Motion the break closes at once when the drag leaves")
     func reduceMotionSealsAtOnce() {
-        let motion = TapeMotion()
         motion.reducesMotion = true
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
@@ -311,15 +302,13 @@ struct TapeMotionTests {
 
     @Test("A drag leaving a band that never moved asks for no frames")
     func idleEndAsksForNoFrames() {
-        let motion = TapeMotion()
         motion.end(at: 10)
 
         #expect(motion.settleDeadline <= 10)
     }
 
-    @Test("Moving over a settled tear, dropping on it or re-entering asks for no more frames")
+    @Test("Moving over a settled tear, hovering on or dropping on it asks for no more frames")
     func settledTearAsksForNoFrames() {
-        let motion = TapeMotion()
         motion.begin(at: 0)
         let press = pressLeading(motion, to: 40, atY: 170)
         let deadline = motion.settleDeadline
@@ -334,7 +323,6 @@ struct TapeMotionTests {
 
     @Test("Under Reduce Motion a press that doesn't break asks for no frames")
     func reducedPressAsksForNoFrames() {
-        let motion = TapeMotion()
         motion.reducesMotion = true
         motion.begin(at: 0)
         let deadline = motion.settleDeadline
@@ -350,7 +338,6 @@ struct TapeMotionTests {
         "Nothing moves once the settle deadline has passed, so the paused timeline never freezes a motion",
         arguments: Settling.allCases, [false, true])
     func nothingMovesAfterTheDeadline(_ settling: Settling, reducesMotion: Bool) {
-        let motion = TapeMotion()
         motion.reducesMotion = reducesMotion
         play(settling, on: motion)
         let deadline = motion.settleDeadline

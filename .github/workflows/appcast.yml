@@ -4,6 +4,9 @@ on:
   release:
     types: [published, edited, unpublished, deleted]
   workflow_call:
+    secrets:
+      SPARKLE_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
 
 permissions:

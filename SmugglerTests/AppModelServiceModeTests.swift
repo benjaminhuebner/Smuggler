@@ -14,55 +14,28 @@ import Testing
 @MainActor
 struct AppModelServiceModeTests {
     let sandbox = TestSandbox()
+    let recorder = HandlerRecorder()
 
-    // Regression: when the app is already open, the Services / Finder path passes
-    // quitAfter == false. The processing task must still run.
-    @Test("handleServiceURLs processes items when the app is already open")
-    func serviceURLsProcessWhenAlreadyOpen() async throws {
+    @Test(
+        "A headless open batch asks before launching, opens only on a yes, posts nothing and quits",
+        arguments: [true, false])
+    func headlessOpenBatchAsksBeforeLaunching(approves: Bool) async throws {
         let url = try sandbox.file(quarantined: true)
-        let model = makeModel()
+        let model = makeModel(recorder: recorder, confirming: approves)
 
-        model.handleServiceURLs([url], action: .remove, quitAfter: false)
+        model.handleServiceURLs([url], action: .open, quitAfter: true)
 
         try await model.settle()
         #expect(model.items.map(\.status) == [.clean])
-        #expect(model.isProcessing == false)
-    }
-
-    @Test("quitAfter service flow confirms, opens, and terminates")
-    func serviceQuitAfterPathRunsToTermination() async throws {
-        let url = try sandbox.file(quarantined: true)
-
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, confirming: true)
-
-        model.handleServiceURLs([url], action: .open, quitAfter: true)
-
-        try await model.settle()
-        #expect(recorder.terminateCount == 1)
-        #expect(model.items.first?.status == .clean)
         #expect(recorder.confirmations == [.init(kind: .open, urls: [url])])
-        #expect(recorder.openedURLs == [url])
-    }
-
-    @Test("quitAfter service flow does not open when confirmation is declined")
-    func serviceQuitAfterPathRespectsDeclinedConfirmation() async throws {
-        let url = try sandbox.file(quarantined: true)
-
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder)
-
-        model.handleServiceURLs([url], action: .open, quitAfter: true)
-
-        try await model.settle()
+        #expect(recorder.openedURLs == (approves ? [url] : []))
+        #expect(recorder.notifiedBatches.isEmpty)
         #expect(recorder.terminateCount == 1)
-        #expect(recorder.openedURLs.isEmpty)
     }
 
     @Test("Only a headless session asks for notification permission", arguments: [true, false])
     func onlyHeadlessSessionsAskForNotificationPermission(quitAfter: Bool) async throws {
         let url = try sandbox.file(quarantined: true)
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([url], action: .remove, quitAfter: quitAfter)
@@ -73,7 +46,6 @@ struct AppModelServiceModeTests {
 
     @Test("Blocked-only service request shows error rows and notifies without quitting")
     func blockedRequestProducesFeedback() async throws {
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
         let blocked = URL(filePath: "/System/Library/CoreServices/Finder.app")
 
@@ -93,7 +65,6 @@ struct AppModelServiceModeTests {
         let url = try sandbox.file(quarantined: true)
         let blocked = URL(filePath: "/usr/bin/true")
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([url, blocked], action: .remove, quitAfter: true)
@@ -106,11 +77,10 @@ struct AppModelServiceModeTests {
         #expect(model.serviceMode == nil)
     }
 
-    @Test("Service-mode batch with errors posts the failure notification")
+    @Test("A headless batch that failed posts its result and stays to show the rows")
     func serviceModeErrorPostsNotification() async throws {
         let missing = sandbox.url()
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([missing], action: .remove, quitAfter: true)
@@ -133,7 +103,6 @@ struct AppModelServiceModeTests {
         // only the descent fails, so the batch's one error is the skip.
         try sandbox.lock(locked, permissions: 0o300)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([root], action: .remove, quitAfter: true)
@@ -155,7 +124,6 @@ struct AppModelServiceModeTests {
         let url = try sandbox.file(quarantined: true)
         let missing = sandbox.url()
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
         model.handleServiceURLs([url, missing], action: .open, quitAfter: quitAfter)
@@ -172,7 +140,6 @@ struct AppModelServiceModeTests {
     func headlessOpenBatchWithNothingFreedAsksNothing() async throws {
         let missing = sandbox.url()
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
         model.handleServiceURLs([missing], action: .open, quitAfter: true)
@@ -190,7 +157,6 @@ struct AppModelServiceModeTests {
         let url1 = try sandbox.file(quarantined: true)
         let url2 = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([url1], action: .remove, quitAfter: true)
@@ -214,7 +180,6 @@ struct AppModelServiceModeTests {
         let url1 = try sandbox.file(quarantined: true)
         let url2 = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([url1], action: .remove, quitAfter: true)
@@ -238,7 +203,6 @@ struct AppModelServiceModeTests {
         let url = try sandbox.file(quarantined: true)
         let dropped = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
         // A drop the headless batch knows nothing about, still in flight at its end.
         model.enqueue(urls: [dropped])
@@ -255,29 +219,19 @@ struct AppModelServiceModeTests {
         #expect(recorder.notifiedBatches.map { $0.map(\.url) } == [[url]])
     }
 
-    @Test("A batch superseded during the open confirmation must not terminate the successor mid-batch")
+    @Test("A batch superseded during its open confirmation leaves the quit to its successor")
     func supersededBatchDoesNotTerminateSuccessor() async throws {
         let url1 = try sandbox.file(quarantined: true)
         let url2 = try sandbox.file(quarantined: true)
 
         let box = ModelBox()
-        let recorder = HandlerRecorder()
-        // Long enough that a stale termination timer from batch 1 would fire
-        // while batch 2 is still processing.
         let model = makeModel(
             recorder: recorder,
-            minimumProcessingDuration: .milliseconds(300),
-            confirm: { _, kind in
+            confirm: { _, _ in
                 // Stand-in for the nested modal run loop: a second batch
                 // arrives while the first is suspended in its confirmation.
-                if kind == .open, recorder.injectedSecondBatch == false {
-                    recorder.injectedSecondBatch = true
-                    box.model?.handleServiceURLs([url2], action: .remove, quitAfter: true)
-                }
+                box.model?.handleServiceURLs([url2], action: .remove, quitAfter: true)
                 return true
-            },
-            terminate: {
-                recorder.statusAtTerminate = box.model?.items.first(where: { $0.url == url2 })?.status
             }
         )
         box.model = model
@@ -285,8 +239,9 @@ struct AppModelServiceModeTests {
         model.handleServiceURLs([url1], action: .open, quitAfter: true)
 
         try await model.settle()
-        #expect(recorder.statusAtTerminate == .clean)
+        #expect(model.items.map(\.status) == [.clean, .clean])
         #expect(recorder.terminateCount == 1)
+        #expect(recorder.sessionStaysCount == 0)
     }
 
     @Test("A batch superseded during the error notification must not orphan the successor")
@@ -295,7 +250,6 @@ struct AppModelServiceModeTests {
         let url2 = try sandbox.file(quarantined: true)
 
         let box = ModelBox()
-        let recorder = HandlerRecorder()
         let model = makeModel(
             recorder: recorder,
             notify: { _ in
@@ -325,7 +279,6 @@ struct AppModelServiceModeTests {
         let url1 = try sandbox.file(quarantined: true)
         let url2 = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         // A grace no scheduling delay outlasts, so the quit is still pending when
         // the warm batch lands; once cancelled it ends at once.
         let model = makeModel(recorder: recorder, terminationGrace: .seconds(5))
@@ -352,7 +305,6 @@ struct AppModelServiceModeTests {
         let url1 = try sandbox.file(quarantined: true)
         let url2 = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
         model.handleServiceURLs([url1], action: .remove, quitAfter: true)
@@ -371,20 +323,22 @@ struct AppModelServiceModeTests {
         #expect(recorder.sessionStaysCount == 1)
     }
 
-    @Test("A warm open request for an in-flight URL opens it once it finishes")
+    @Test("A warm open request for an in-flight URL opens it once it finishes, without a second walk")
     func warmOpenRequestAdoptsInFlightItem() async throws {
         let url = try sandbox.file(quarantined: true)
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, confirming: true, minimumProcessingDuration: .milliseconds(300))
+        let executor = GatedExecutor()
+        let model = makeModel(recorder: recorder, confirming: true, walkExecutor: executor)
 
         let firstRun = Task { await model.process(urls: [url]) }
-        try await waitUntil { !model.items.isEmpty }
+        try await waitUntil { executor.receivedJobs == 1 }
         model.handleServiceURLs([url], action: .open, quitAfter: false)
+        executor.open()
 
         try await model.settle()
-        #expect(recorder.openedURLs == [url])
-        #expect(model.items.count == 1)
-        #expect(recorder.confirmations == [.init(kind: .open, urls: [url])])
         await firstRun.value
+        #expect(model.items.map(\.status) == [.clean])
+        #expect(recorder.confirmations == [.init(kind: .open, urls: [url])])
+        #expect(recorder.openedURLs == [url])
+        #expect(executor.receivedJobs == 1)
     }
 }

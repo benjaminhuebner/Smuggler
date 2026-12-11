@@ -13,5 +13,5 @@ import Foundation
 // model cannot capture itself during its own init.
 @MainActor
 final class ModelBox {
-    var model: AppModel?
+    weak var model: AppModel?
 }

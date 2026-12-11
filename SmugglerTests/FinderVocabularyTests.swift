@@ -32,12 +32,20 @@ struct FinderVocabularyTests {
     func englishLabelsExistInFinder() throws {
         let labels = quoted(in: try advice(permissionKey, in: "en"), between: "“", and: "”")
         let nibs = try ["InfoWindowGeneralView", "InfoWindowPermissionsView"].map {
-            try Data(contentsOf: finderResources.appending(path: "Base.lproj/\($0).nib"))
+            String(
+                decoding: try Data(contentsOf: finderResources.appending(path: "Base.lproj/\($0).nib")), as: UTF8.self)
         }
 
         #expect(labels == ["Locked", "Read & Write", "Sharing & Permissions"])
         for label in labels {
-            #expect(nibs.contains { $0.range(of: Data(label.utf8)) != nil }, "Finder shows no “\(label)”")
+            #expect(nibs.contains { isWholeWord(label, in: $0) }, "Finder shows no “\(label)”")
+        }
+    }
+
+    // "Locked" also sits inside identifiers the nib carries, which outlive a renamed checkbox.
+    private func isWholeWord(_ label: String, in text: String) -> Bool {
+        text.ranges(of: label).contains { range in
+            text[..<range.lowerBound].last?.isLetter != true && text[range.upperBound...].first?.isLetter != true
         }
     }
 

@@ -61,6 +61,11 @@ nonisolated final class TestSandbox {
         return url
     }
 
+    func backdate(_ url: URL, by age: TimeInterval) throws {
+        try FileManager.default.setAttributes(
+            [.creationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: url.path(percentEncoded: false))
+    }
+
     func lock(_ url: URL, permissions: Int16 = 0o000) throws {
         try FileManager.default.setAttributes(
             [.posixPermissions: permissions], ofItemAtPath: url.path(percentEncoded: false))

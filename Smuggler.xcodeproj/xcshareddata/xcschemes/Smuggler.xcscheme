@@ -68,7 +68,7 @@
             isEnabled = "YES">
          </CommandLineArgument>
          <CommandLineArgument
-            argument = "-SmugglerSkipsLaunchNotificationPrompt YES"
+            argument = "-SmugglerSkipsLaunchSetup YES"
             isEnabled = "YES">
          </CommandLineArgument>
       </CommandLineArguments>

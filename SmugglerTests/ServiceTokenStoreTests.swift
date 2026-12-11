@@ -13,31 +13,17 @@ struct ServiceTokenStoreTests {
     @Test("A freshly issued token validates exactly once, a replay is rejected")
     func replayedTokenFails() throws {
         let token = try #require(store.issueToken())
-        #expect(store.consumeToken(token) == true)
-        #expect(store.consumeToken(token) == false)
+        #expect(store.consumeToken(token))
+        #expect(!store.consumeToken(token))
     }
 
-    @Test("A stale token is rejected")
-    func staleTokenFails() throws {
+    @Test(
+        "A token is honored inside its max age and rejected past it",
+        arguments: [(offsetFromLimit: -30.0, honored: true), (offsetFromLimit: 60.0, honored: false)])
+    func maxAgeDecides(offsetFromLimit: TimeInterval, honored: Bool) throws {
         let token = try #require(store.issueToken())
-        let file = tokensDirectory.appending(path: token)
-        try FileManager.default.setAttributes(
-            [.creationDate: Date(timeIntervalSinceNow: -(ServiceTokenStore.maxAge + 60))],
-            ofItemAtPath: file.path(percentEncoded: false)
-        )
+        try sandbox.backdate(tokensDirectory.appending(path: token), by: ServiceTokenStore.maxAge + offsetFromLimit)
 
-        #expect(store.consumeToken(token) == false)
-    }
-
-    @Test("A token aged just under the max age is still honored")
-    func tokenInsideMaxAgeValidates() throws {
-        let token = try #require(store.issueToken())
-        let file = tokensDirectory.appending(path: token)
-        try FileManager.default.setAttributes(
-            [.creationDate: Date(timeIntervalSinceNow: -(ServiceTokenStore.maxAge - 10))],
-            ofItemAtPath: file.path(percentEncoded: false)
-        )
-
-        #expect(store.consumeToken(token) == true)
+        #expect(store.consumeToken(token) == honored)
     }
 }

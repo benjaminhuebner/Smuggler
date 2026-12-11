@@ -85,8 +85,7 @@ final class AppModel {
     // Terminal rows leave the set so a re-drop can re-process the same URL.
     private var itemURLs: Set<URL> = []
 
-    // Maintained separately so `isProcessing` is O(1).
-    private(set) var processingCount: Int = 0
+    var processingCount: Int { itemURLs.count }
 
     // Every row that entered processing since the model was last idle. `items` can't
     // size a run: it keeps earlier runs' rows and the paths refused at the door.
@@ -94,7 +93,6 @@ final class AppModel {
 
     var runTotal: Int { runRowIDs.count }
 
-    private let service = QuarantineService()
     nonisolated private static let logger = Logger(subsystem: "com.benjaminhuebner.Smuggler", category: "AppModel")
 
     var isProcessing: Bool { processingCount > 0 }
@@ -149,9 +147,8 @@ final class AppModel {
             } else {
                 // Reset as a run starts, not as it ends: the status bar keeps showing
                 // the count while the last rows' fills land.
-                if processingCount == 0 { runRowIDs.removeAll() }
+                if itemURLs.isEmpty { runRowIDs.removeAll() }
                 itemURLs.insert(url)
-                processingCount += 1
                 // A settled row dropped again re-enters the run, not a second item of it.
                 runRowIDs.insert(id)
             }
@@ -177,9 +174,7 @@ final class AppModel {
                 taskEntries.append((id, url))
             }
         }
-        guard !taskEntries.isEmpty || !tasksToAwait.isEmpty else { return }
 
-        let service = self.service
         let executor = walkExecutor
         let minimumDuration = minimumProcessingDuration
         let timeout = processingTimeout
@@ -193,7 +188,7 @@ final class AppModel {
                 do { try await Task.sleep(for: minimumDuration) } catch { return }
                 guard self != nil, !Task.isCancelled else { return }
 
-                let status = await Self.outcome(of: url, service: service, executor: executor, timeout: timeout)
+                let status = await Self.outcome(of: url, executor: executor, timeout: timeout)
 
                 guard let self, activeTasks[id]?.runID == runID else { return }
                 activeTasks.removeValue(forKey: id)
@@ -207,7 +202,6 @@ final class AppModel {
             tasksToAwait.append(task)
         }
 
-        // Callers rely on process() not returning until every item finished.
         for task in tasksToAwait {
             await task.value
         }
@@ -218,7 +212,7 @@ final class AppModel {
     // spent queued behind other walks is not charged to it.
     @concurrent
     private nonisolated static func outcome(
-        of url: URL, service: QuarantineService, executor: any TaskExecutor, timeout: Duration
+        of url: URL, executor: any TaskExecutor, timeout: Duration
     ) async -> FileStatus {
         let (results, continuation) = AsyncStream.makeStream(of: FileStatus.self)
         let walk = Task.detached(executorPreference: executor, priority: .userInitiated) {
@@ -231,7 +225,7 @@ final class AppModel {
             }
             defer { backstop.cancel() }
             do throws(QuarantineError) {
-                let result = try service.removeQuarantineRecursively(url, deadline: deadline)
+                let result = try QuarantineService().removeQuarantineRecursively(url, deadline: deadline)
                 continuation.yield(FileStatus(outcomeOf: result, for: url))
             } catch {
                 continuation.yield(.error(error))
@@ -276,13 +270,11 @@ final class AppModel {
         }
     }
 
-    // The one way out of `.processing`, so the in-flight count and the duplicate
-    // set cannot drift from the rows.
+    // The one way out of `.processing`, so the in-flight set cannot drift from the rows.
     private func settle(rowAt index: Int, as status: FileStatus) {
         guard items[index].status == .processing else { return }
         items[index].status = status
         items[index].processingSince = nil
-        processingCount -= 1
         itemURLs.remove(items[index].url)
     }
 
@@ -330,7 +322,6 @@ final class AppModel {
         serviceMode = nil
         items.removeAll()
         itemURLs.removeAll()
-        processingCount = 0
         runRowIDs.removeAll()
     }
 }

@@ -7,9 +7,9 @@
 
 import Foundation
 
-// The UUID name doubles as the traversal guard for a query parameter, the
-// delete comes before the trust decision so nothing stays presentable, and a
-// failed delete refuses the file rather than risk serving it twice.
+// The UUID name doubles as the traversal guard for a query parameter, and a file
+// is claimed by renaming it before anything is read or trusted: a rename has one
+// winner, where FileManager's delete reported success to more than one racer.
 nonisolated struct SingleUseFileStore: Sendable {
     private let directory: URL?
     private let maxAge: TimeInterval
@@ -42,18 +42,24 @@ nonisolated struct SingleUseFileStore: Sendable {
         // Pruned here too, not only on issue: a flow that died before this point
         // is otherwise reclaimed only by the next Finder-extension click.
         pruneStaleFiles(in: directory)
-        let file = directory.appending(path: name)
+        // Not a UUID, so a claim that outlives a crash can never be consumed by name.
+        let claimed = directory.appending(path: "claimed-\(UUID().uuidString)")
+        guard Self.rename(directory.appending(path: name), to: claimed) else { return nil }
+        defer { try? FileManager.default.removeItem(at: claimed) }
         guard
-            let issuedAt = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate,
-            let payload = try? Data(contentsOf: file)
-        else {
-            // Unreadable is unusable, so it must not survive the failed read.
-            try? FileManager.default.removeItem(at: file)
-            return nil
+            let issuedAt = (try? claimed.resourceValues(forKeys: [.creationDateKey]))?.creationDate,
+            isWithinWindow(issuedAt, now: Date())
+        else { return nil }
+        return try? Data(contentsOf: claimed)
+    }
+
+    private static func rename(_ file: URL, to claimed: URL) -> Bool {
+        file.withUnsafeFileSystemRepresentation { source in
+            claimed.withUnsafeFileSystemRepresentation { destination in
+                guard let source, let destination else { return false }
+                return Darwin.rename(source, destination) == 0
+            }
         }
-        guard (try? FileManager.default.removeItem(at: file)) != nil else { return nil }
-        guard isWithinWindow(issuedAt, now: Date()) else { return nil }
-        return payload
     }
 
     private func isWithinWindow(_ created: Date, now: Date) -> Bool {

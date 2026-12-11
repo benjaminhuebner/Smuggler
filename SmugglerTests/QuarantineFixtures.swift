@@ -15,8 +15,8 @@ nonisolated func setQuarantine(on url: URL) throws {
 
 // Read independently of the service, so a wrong attribute name in the service
 // fails the removal tests instead of agreeing with itself.
-nonisolated func hasQuarantine(_ url: URL) -> Bool {
-    xattrNames(of: url).contains(quarantineName)
+nonisolated func hasQuarantine(_ url: URL) throws -> Bool {
+    try xattrNames(of: url).contains(quarantineName)
 }
 
 nonisolated func setXattr(_ name: String, _ value: String, on url: URL) throws {
@@ -40,17 +40,21 @@ nonisolated func xattrValue(_ name: String, of url: URL) -> String? {
     }
 }
 
-nonisolated func xattrNames(of url: URL) -> Set<String> {
-    url.withUnsafeFileSystemRepresentation { path -> Set<String> in
-        guard let path else { return [] }
+// Throws when the item cannot be listed: read as "no attributes", a missing
+// file would pass every check that quarantine is gone.
+nonisolated func xattrNames(of url: URL) throws -> Set<String> {
+    let listing: (names: Set<String>, code: Int32) = url.withUnsafeFileSystemRepresentation { path in
+        guard let path else { return ([], EINVAL) }
         let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
-        guard size > 0 else { return [] }
+        guard size >= 0 else { return ([], errno) }
         var buffer = [CChar](repeating: 0, count: size)
         let read = listxattr(path, &buffer, size, XATTR_NOFOLLOW)
-        guard read > 0 else { return [] }
+        guard read >= 0 else { return ([], errno) }
         let names = buffer.prefix(read).split(separator: 0).map { name in
             String(decoding: name.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
-        return Set(names)
+        return (Set(names), 0)
     }
+    guard listing.code == 0 else { throw POSIXError(POSIXErrorCode(rawValue: listing.code) ?? .EIO) }
+    return listing.names
 }

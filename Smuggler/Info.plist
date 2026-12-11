@@ -35,6 +35,8 @@
 			<string>removeQuarantine</string>
 			<key>NSPortName</key>
 			<string>Smuggler</string>
+			<key>NSRequiredContext</key>
+			<dict/>
 			<key>NSRestricted</key>
 			<true/>
 			<key>NSSendFileTypes</key>

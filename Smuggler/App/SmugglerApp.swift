@@ -32,6 +32,11 @@ struct SmugglerApp: App {
         }
         .defaultSize(width: 520, height: 380)
         .windowResizability(.contentSize)
+        // SwiftUI opens no window for a Services launch. A headless session shows its
+        // progress here like a Finder request's, and one that stays has its rows to show.
+        .onChange(of: appDelegate.appModel.isServiceMode) {
+            openWindow(id: "main")
+        }
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button(Self.aboutTitle) {

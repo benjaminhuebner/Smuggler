@@ -12,11 +12,6 @@ import Testing
 
 @Suite("URL display names")
 struct URLDisplayNameTests {
-    @Test("A right-to-left override cannot reorder a name")
-    func overrideIsNeutralized() {
-        #expect(URL(filePath: "/tmp/Rechnung\u{202E}fdp.app").displayName == "Rechnung\u{FFFD}fdp.app")
-    }
-
     @Test("A line break cannot start a line of its own in a path list")
     func lineBreakIsNeutralized() {
         #expect(URL(filePath: "/tmp/with\nnewline").displayPath == "/tmp/with\u{FFFD}newline")

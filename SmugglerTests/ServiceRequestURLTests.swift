@@ -94,11 +94,7 @@ struct ServiceRequestURLTests {
         #expect(request.quitAfter)
         #expect(request.token == token)
 
-        let resolved = await IncomingRequest.requestedURLs(for: request, batchStore: batchStore)
-        guard case .urls(let urls) = resolved else {
-            Issue.record("Expected the batch to resolve, got \(resolved)")
-            return
-        }
+        let urls = try #require(await IncomingRequest.requestedURLs(for: request, batchStore: batchStore).urls)
         #expect(urls.map { $0.path(percentEncoded: false) } == Self.oversizedSelection)
     }
 

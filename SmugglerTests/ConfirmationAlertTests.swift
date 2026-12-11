@@ -39,4 +39,13 @@ struct ConfirmationAlertTests {
         #expect(lines.suffix(2) == ["/tmp/with\u{FFFD}newline", "/tmp/Rechnung\u{FFFD}fdp.app"])
         #expect(!body.unicodeScalars.contains("\u{202E}"))
     }
+
+    @Test("A long request lists ten paths and counts the rest")
+    func pathListIsCapped() {
+        let urls = (1...12).map { URL(filePath: "/tmp/item-\($0)") }
+
+        let lines = ConfirmationAlert.requestContent(for: urls, kind: .remove).body.split(separator: "\n")
+
+        #expect(lines.suffix(11).map(String.init) == urls.prefix(10).map(\.displayPath) + [hiddenItemsLabel(2)])
+    }
 }

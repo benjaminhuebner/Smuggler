@@ -14,15 +14,15 @@ import Testing
 @MainActor
 struct AppModelURLRequestTests {
     let sandbox = TestSandbox()
+    let recorder = HandlerRecorder()
 
     @Test("URL remove request without a token asks for confirmation")
     func urlRemoveWithoutTokenAsksConfirmation() async throws {
         let url = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest([url]).value
+        model.handleIncomingRequest([url])
 
         try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [url])])
@@ -33,12 +33,11 @@ struct AppModelURLRequestTests {
     func urlRemoveWithValidTokenIsSilent() async throws {
         let url = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let store = ServiceTokenStore(containerURL: sandbox.root)
         let token = try #require(store.issueToken())
         let model = makeModel(recorder: recorder, confirming: true, tokenStore: store)
 
-        await model.handleIncomingRequest([url], token: token).value
+        model.handleIncomingRequest([url], token: token)
 
         try await model.settle()
         #expect(recorder.confirmations.isEmpty)
@@ -49,11 +48,11 @@ struct AppModelURLRequestTests {
     func urlRemoveWithInvalidTokenAsksConfirmation() async throws {
         let url = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, tokenStore: ServiceTokenStore(containerURL: sandbox.root))
 
-        await model.handleIncomingRequest([url], token: UUID().uuidString).value
+        model.handleIncomingRequest([url], token: UUID().uuidString)
 
+        try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [url])])
         #expect(model.items.isEmpty)
     }
@@ -65,48 +64,37 @@ struct AppModelURLRequestTests {
         let store = ServiceTokenStore(containerURL: sandbox.root)
         let token = try #require(store.issueToken())
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, tokenStore: store)
 
-        await model.handleIncomingRequest([first], token: token).value
+        model.handleIncomingRequest([first], token: token)
         try await model.settle()
         #expect(recorder.confirmations.isEmpty)
 
-        await model.handleIncomingRequest([second], token: token).value
+        model.handleIncomingRequest([second], token: token)
 
+        try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [second])])
         #expect(model.items.map(\.url) == [first])
         #expect(model.items.map(\.status) == [.clean])
-        #expect(hasQuarantine(second))
+        #expect(try hasQuarantine(second))
     }
 
-    @Test("Untrusted open request asks before any quarantine is removed")
-    func urlOpenWithoutTokenGatesProcessing() async throws {
+    @Test("An untrusted open request removes and opens nothing until it is approved", arguments: [true, false])
+    func untrustedOpenRequestWaitsForApproval(approves: Bool) async throws {
         let url = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder)
+        let model = makeModel(recorder: recorder, confirming: approves)
 
-        await model.handleIncomingRequest([url], action: .open).value
-
-        #expect(recorder.confirmations == [.init(kind: .remove, urls: [url])])
-        #expect(model.items.isEmpty)
-        #expect(hasQuarantine(url))
-    }
-
-    @Test("Untrusted open request processes and opens only after approval")
-    func urlOpenWithoutTokenRunsAfterApproval() async throws {
-        let url = try sandbox.file(quarantined: true)
-
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, confirming: true)
-
-        await model.handleIncomingRequest([url], action: .open).value
+        model.handleIncomingRequest([url], action: .open)
 
         try await model.settle()
-        #expect(recorder.openedURLs == [url])
-        #expect(recorder.confirmations == [.init(kind: .remove, urls: [url]), .init(kind: .open, urls: [url])])
-        #expect(model.items.first?.status == .clean)
+        let asked: [HandlerRecorder.Confirmation] = [
+            .init(kind: .remove, urls: [url]), .init(kind: .open, urls: [url]),
+        ]
+        #expect(recorder.confirmations == (approves ? asked : [asked[0]]))
+        #expect(recorder.openedURLs == (approves ? [url] : []))
+        #expect(model.items.map(\.status) == (approves ? [.clean] : []))
+        #expect(try hasQuarantine(url) == !approves)
     }
 
     @Test("A tokened Remove-and-Open still asks before launching", arguments: [true, false], [true, false])
@@ -115,17 +103,16 @@ struct AppModelURLRequestTests {
         let store = ServiceTokenStore(containerURL: sandbox.root)
         let token = try #require(store.issueToken())
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: approves, tokenStore: store)
 
-        await model.handleIncomingRequest(
+        model.handleIncomingRequest(
             [url], action: .open, quitAfter: true, token: token, isColdLaunch: isColdLaunch
-        ).value
+        )
 
         try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .open, urls: [url])])
         #expect(recorder.openedURLs == (approves ? [url] : []))
-        #expect(!hasQuarantine(url))
+        #expect(try !hasQuarantine(url))
         #expect(recorder.terminateCount == (isColdLaunch ? 1 : 0))
     }
 
@@ -134,12 +121,11 @@ struct AppModelURLRequestTests {
         let real = try sandbox.file(quarantined: true)
         let blocked = URL(filePath: "/usr/bin/\(UUID().uuidString)")
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest(
+        model.handleIncomingRequest(
             [real, blocked], action: .open, quitAfter: true, isColdLaunch: isColdLaunch
-        ).value
+        )
 
         try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [real]), .init(kind: .open, urls: [real])])
@@ -148,57 +134,32 @@ struct AppModelURLRequestTests {
         #expect(recorder.terminateCount == 0)
     }
 
-    @Test("Incoming request drops nonexistent paths without asking, and reports that nothing was left")
-    func incomingRequestDropsNonexistentPaths() async throws {
-        let missing = sandbox.url()
-        let recorder = HandlerRecorder()
+    @Test(
+        "A request whose paths are all gone asks nothing, reports it, and quits only if it launched the app",
+        arguments: [true, false])
+    func requestForMissingPathsReports(isColdLaunch: Bool) async throws {
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest([missing]).value
+        model.handleIncomingRequest([sandbox.url()], quitAfter: true, isColdLaunch: isColdLaunch)
 
+        try await model.settle()
         #expect(model.items.isEmpty)
         #expect(recorder.confirmations.isEmpty)
         #expect(recorder.failureNotifications == 1)
+        #expect(recorder.terminateCount == (isColdLaunch ? 1 : 0))
     }
 
-    @Test("Incoming request keeps blocked paths as refusal rows even when nonexistent")
-    func incomingRequestKeepsBlockedPaths() async throws {
-        let blocked = URL(filePath: "/usr/bin/\(UUID().uuidString)")
-        let recorder = HandlerRecorder()
+    @Test(
+        "A request for a protected path is refused with a row and without asking, even when nothing is there",
+        arguments: ["/usr/bin/no-such-tool", "/.nofollow/usr/bin/true"])
+    func blockedRequestIsRefusedWithoutAsking(path: String) async throws {
         let model = makeModel(recorder: recorder, confirming: true)
+        let url = try #require(URL(string: "smuggler://process?path=\(path)&action=remove"))
 
-        await model.handleIncomingRequest([blocked]).value
+        model.handleIncomingRequest(try #require(IncomingRequest(url: url)), isColdLaunch: false)
 
-        #expect(model.items.first?.status == .error(.blockedPath(blocked)))
-        #expect(recorder.confirmations.isEmpty)
-    }
-
-    @Test("A request through a kernel lookup alias is refused without asking")
-    func kernelAliasRequestIsRefused() async throws {
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, confirming: true)
-        let url = try #require(URL(string: "smuggler://process?path=/.nofollow/usr/bin/true&action=remove"))
-
-        await model.handleIncomingRequest(try #require(IncomingRequest(url: url)), isColdLaunch: false).value
-
-        #expect(model.items.map(\.status) == [.error(.blockedPath(URL(filePath: "/.nofollow/usr/bin/true")))])
-        #expect(recorder.confirmations.isEmpty)
-    }
-
-    @Test("quitAfter from a warm request does not enter service mode or terminate")
-    func incomingRequestSquashesQuitAfterWhenWarm() async throws {
-        let url = try sandbox.file(quarantined: true)
-        let store = ServiceTokenStore(containerURL: sandbox.root)
-        let token = try #require(store.issueToken())
-        let recorder = HandlerRecorder()
-        let model = makeModel(recorder: recorder, confirming: true, tokenStore: store)
-
-        await model.handleIncomingRequest([url], quitAfter: true, token: token).value
-
-        #expect(model.serviceMode == nil)
         try await model.settle()
-        #expect(model.items.first?.status == .clean)
-        #expect(recorder.terminateCount == 0)
+        #expect(model.items.map(\.status) == [.error(.blockedPath(URL(filePath: path)))])
         #expect(recorder.confirmations.isEmpty)
     }
 
@@ -207,29 +168,27 @@ struct AppModelURLRequestTests {
         let url = try sandbox.file(quarantined: true)
         let store = ServiceTokenStore(containerURL: sandbox.root)
         let token = try #require(store.issueToken())
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true, tokenStore: store)
 
-        await model.handleIncomingRequest([url], quitAfter: true, token: token, isColdLaunch: true).value
+        model.handleIncomingRequest([url], quitAfter: true, token: token, isColdLaunch: true)
 
         try await model.settle()
         #expect(recorder.terminateCount == 1)
         #expect(recorder.sessionStaysCount == 0)
         #expect(recorder.confirmations.isEmpty)
-        #expect(model.items.first?.status == .clean)
+        #expect(model.items.map(\.status) == [.clean])
         #expect(recorder.notifiedBatches.count == 1)
     }
 
     @Test("A cold request that never asked to quit hands its session to the window")
     func coldInteractiveRequestHandsBack() async throws {
         let url = try sandbox.file(quarantined: true)
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest([url], isColdLaunch: true).value
+        model.handleIncomingRequest([url], isColdLaunch: true)
 
-        #expect(recorder.sessionStaysCount == 1)
         try await model.settle()
+        #expect(recorder.sessionStaysCount == 1)
     }
 
     @Test("An untrusted symlink alias into a blocked tree skips the dialog and surfaces a refusal")
@@ -237,10 +196,9 @@ struct AppModelURLRequestTests {
         let link = try sandbox.symlink(to: URL(filePath: "/usr/bin"))
         let alias = link.appending(path: "true")
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder, confirming: true)
 
-        await model.handleIncomingRequest([alias]).value
+        model.handleIncomingRequest([alias])
 
         try await model.settle()
         #expect(recorder.confirmations.isEmpty)

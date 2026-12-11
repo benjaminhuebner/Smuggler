@@ -93,8 +93,9 @@ struct FileStatusTests {
         #expect(
             FileStatus(outcomeOf: QuarantineResult(processed: 3, cleaned: 2, errors: [inner]), for: url)
                 == .partialSuccess(cleaned: 2, errors: [inner]))
+        let later = QuarantineFileError(url: url, error: .systemError(url, 5))
         #expect(
-            FileStatus(outcomeOf: QuarantineResult(processed: 1, errors: [inner]), for: url)
+            FileStatus(outcomeOf: QuarantineResult(processed: 2, errors: [inner, later]), for: url)
                 == .error(inner.error))
     }
 
@@ -127,6 +128,7 @@ struct FileItemTests {
             (.error(.invalidURL(folder)), true),
             (.error(.fileNotFound(child)), false),
             (.error(.permissionDenied(folder)), false),
+            (.error(.symbolicLink(folder)), false),
             (
                 .partialSuccess(cleaned: 1, errors: [QuarantineFileError(url: child, error: .fileNotFound(child))]),
                 false

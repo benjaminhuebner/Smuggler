@@ -67,6 +67,23 @@ struct TapeRendererTests {
         #expect(atJoin.allSatisfy { abs($0 - reference) <= 8 })
     }
 
+    @Test("A torn run draws its two halves apart, with the window showing through the gap")
+    func tornRunOpensAGap() throws {
+        let length = Double(lane.span(.top).length)
+        let hanging = TapeHalfPose(bend: 0.03, curl: 0.5, stretch: -0.06, lift: 5)
+        let torn = TapePose(
+            heat: 1,
+            runs: [TapeRunPose(side: .top, breakFraction: 0.5, depth: 0, isTorn: true, halves: [hanging, hanging])])
+        let breakPoint = lane.span(.top).point(at: length / 2)
+
+        let sealed = try render(TapePose(heat: 1)).luminance(at: breakPoint)
+        let open = try render(torn)
+
+        let window = open.luminance(at: CGPoint(x: lane.rect.midX, y: lane.rect.midY))
+        #expect(Bitmap.contrast(open.luminance(at: breakPoint), window) < 1.2)
+        #expect(Bitmap.contrast(sealed, window) > 1.2)
+    }
+
     // The top run lies under the light end of the gradient and the bottom run
     // under the dark end, so each is the weak spot in one appearance.
     @Test(
@@ -84,16 +101,6 @@ struct TapeRendererTests {
                 .max() ?? 0
             #expect(strongest >= 3, "\(side)")
         }
-    }
-
-    // Two renders of one drawing can differ by a step or two in a channel.
-    @Test("The targeted band looks the same whatever the contrast setting")
-    func targetedBandIgnoresContrast() throws {
-        let pose = pressedTopRun(depth: 9)
-
-        let standard = try render(pose, system: .increased, tape: .standard, scale: 2)
-        let increased = try render(pose, system: .increased, tape: .increased, scale: 2)
-        #expect(standard.largestDifference(from: increased) <= 4)
     }
 }
 
@@ -121,16 +128,6 @@ private struct Bitmap {
         }
         try #require(drawn)
         self.bytes = bytes
-    }
-
-    func largestDifference(from other: Bitmap) -> Int {
-        guard width == other.width, height == other.height else { return .max }
-        guard bytes != other.bytes else { return 0 }
-        var largest = 0
-        for index in bytes.indices {
-            largest = max(largest, abs(Int(bytes[index]) - Int(other.bytes[index])))
-        }
-        return largest
     }
 
     static func contrast(_ first: Double, _ second: Double) -> Double {

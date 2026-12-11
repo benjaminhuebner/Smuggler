@@ -32,7 +32,7 @@ func makeModel(
                 let recorded = recorder.confirm(answering: confirming)(urls, kind)
                 return confirm?(urls, kind) ?? recorded
             },
-            open: { recorder.openedURLs = $0 },
+            open: { recorder.openedURLs += $0 },
             terminate: {
                 recorder.terminateCount += 1
                 terminate?()

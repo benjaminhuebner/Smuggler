@@ -14,20 +14,21 @@ import Testing
 @MainActor
 struct AppModelDeclinedRequestTests {
     let sandbox = TestSandbox()
+    let recorder = HandlerRecorder()
 
     @Test("A declined headless request processes nothing and quits once its grace has passed")
     func urlRemoveDeclinedProcessesNothing() async throws {
         let url = try sandbox.file(quarantined: true)
 
-        let recorder = HandlerRecorder()
         let model = makeModel(recorder: recorder)
 
-        await model.handleIncomingRequest([url], quitAfter: true, isColdLaunch: true).value
+        model.handleIncomingRequest([url], quitAfter: true, isColdLaunch: true)
 
+        try await model.settle()
         #expect(recorder.confirmations == [.init(kind: .remove, urls: [url])])
         #expect(recorder.terminateCount == 1)
         #expect(model.items.isEmpty)
-        #expect(hasQuarantine(url))
+        #expect(try hasQuarantine(url))
     }
 
     @Test("A declined headless request does not quit while a request sent during its dialog waits")
@@ -36,7 +37,6 @@ struct AppModelDeclinedRequestTests {
         let successor = try sandbox.file(quarantined: true)
 
         let box = ModelBox()
-        let recorder = HandlerRecorder()
         let model = makeModel(
             recorder: recorder,
             confirm: { urls, _ in
@@ -47,13 +47,13 @@ struct AppModelDeclinedRequestTests {
         )
         box.model = model
 
-        await model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true).value
+        model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true)
 
         try await model.settle()
         #expect(recorder.terminateCount == 0)
         #expect(model.items.map(\.url) == [successor])
         #expect(model.items.map(\.status) == [.clean])
-        #expect(hasQuarantine(declined))
+        #expect(try hasQuarantine(declined))
     }
 
     @Test("A request delivered only once the dialog has closed still takes over a declined headless launch")
@@ -62,7 +62,6 @@ struct AppModelDeclinedRequestTests {
         let successor = try sandbox.file(quarantined: true)
 
         let box = ModelBox()
-        let recorder = HandlerRecorder()
         let model = makeModel(
             recorder: recorder,
             confirm: { urls, _ in
@@ -76,12 +75,12 @@ struct AppModelDeclinedRequestTests {
         )
         box.model = model
 
-        await model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true).value
+        model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true)
 
         try await model.settle()
         #expect(recorder.terminateCount == 0)
         #expect(model.items.map(\.status) == [.clean])
-        #expect(hasQuarantine(declined))
+        #expect(try hasQuarantine(declined))
     }
 
     @Test("Work dropped into the window during a declined launch's grace keeps the session")
@@ -90,37 +89,39 @@ struct AppModelDeclinedRequestTests {
         let dropped = try sandbox.file(quarantined: true)
 
         let box = ModelBox()
-        let recorder = HandlerRecorder()
+        // Holds the dropped file's walk, so it is still in flight when the grace ends.
+        let executor = GatedExecutor()
         let model = makeModel(
             recorder: recorder,
-            minimumProcessingDuration: .milliseconds(400),
             confirm: { _, _ in
                 Task { await box.model?.process(urls: [dropped]) }
                 return false
-            }
+            },
+            walkExecutor: executor
         )
         box.model = model
 
-        await model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true).value
+        model.handleIncomingRequest([declined], quitAfter: true, isColdLaunch: true)
 
+        try await model.settle()
         #expect(model.isProcessing)
         #expect(recorder.terminateCount == 0)
         #expect(recorder.sessionStaysCount == 1)
+        executor.open()
         try await waitUntil { !model.isProcessing }
         #expect(recorder.terminateCount == 0)
         #expect(model.items.map(\.status) == [.clean])
-        #expect(hasQuarantine(declined))
+        #expect(try hasQuarantine(declined))
     }
 
+    // settle() gives up after five seconds, half the grace a wrong wait would sit out.
     @Test("A declined request that cannot end the session holds up nothing behind it")
     func warmDeclineDoesNotWaitOutTheGrace() async throws {
         let url = try sandbox.file(quarantined: true)
         let model = makeModel(terminationGrace: .seconds(10))
 
-        let elapsed = await ContinuousClock().measure {
-            await model.handleIncomingRequest([url], quitAfter: true).value
-        }
+        model.handleIncomingRequest([url], quitAfter: true)
 
-        #expect(elapsed < .seconds(5))
+        try await model.settle()
     }
 }

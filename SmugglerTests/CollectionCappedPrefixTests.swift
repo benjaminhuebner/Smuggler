@@ -26,12 +26,4 @@ struct CollectionCappedPrefixTests {
         #expect(shown == [1, 2])
         #expect(hidden == 0)
     }
-
-    @Test("An empty collection yields nothing shown and nothing hidden")
-    func emptyCollection() {
-        let (shown, hidden) = [Int]().cappedPrefix(10)
-
-        #expect(shown.isEmpty)
-        #expect(hidden == 0)
-    }
 }

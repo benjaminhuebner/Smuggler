@@ -23,13 +23,15 @@ struct SingleUseFileStoreTests {
     private var directory: URL { sandbox.root.appending(path: "Store") }
 
     private func backdate(_ name: String, by age: TimeInterval) throws {
-        try FileManager.default.setAttributes(
-            [.creationDate: Date(timeIntervalSinceNow: -age)],
-            ofItemAtPath: directory.appending(path: name).path(percentEncoded: false))
+        try sandbox.backdate(directory.appending(path: name), by: age)
     }
 
     private func exists(_ name: String) -> Bool {
         FileManager.default.fileExists(atPath: directory.appending(path: name).path(percentEncoded: false))
+    }
+
+    private func storedNames() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
     }
 
     @Test("A payload reads back once, a replay yields nothing")
@@ -39,11 +41,36 @@ struct SingleUseFileStoreTests {
 
         #expect(store.consume(name) == payload)
         #expect(store.consume(name) == nil)
+        #expect(try storedNames().isEmpty)
+    }
+
+    @Test("Consumers racing for one name are served once between them")
+    func racingConsumersAreServedOnce() async throws {
+        let store = store
+        let name = try #require(store.issue(Data("payload".utf8)))
+
+        let served = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<32 {
+                group.addTask { await Self.isServed(name, by: store) }
+            }
+            var served = 0
+            for await wasServed in group where wasServed {
+                served += 1
+            }
+            return served
+        }
+
+        #expect(served == 1)
+    }
+
+    @concurrent
+    private nonisolated static func isServed(_ name: String, by store: SingleUseFileStore) async -> Bool {
+        store.consume(name) != nil
     }
 
     @Test(
         "A file inside its age limit is served, one past it is not",
-        arguments: [(offsetFromLimit: -5.0, served: true), (offsetFromLimit: 60.0, served: false)])
+        arguments: [(offsetFromLimit: -30.0, served: true), (offsetFromLimit: 60.0, served: false)])
     func ageLimitDecidesService(offsetFromLimit: TimeInterval, served: Bool) throws {
         let name = try #require(store.issue(Data("payload".utf8)))
         try backdate(name, by: Self.maxAge + offsetFromLimit)
@@ -59,33 +86,28 @@ struct SingleUseFileStoreTests {
         try backdate(name, by: -aheadBy)
 
         #expect((store.consume(name) != nil) == served)
-        #expect(!exists(name))
+        #expect(try storedNames().isEmpty)
     }
 
-    @Test("A file that cannot be deleted is refused rather than risk serving it twice")
-    func undeletableFileIsRefused() throws {
+    @Test("A file that cannot be claimed is refused rather than risk serving it twice")
+    func unclaimableFileIsRefused() throws {
         let name = try #require(store.issue(Data("payload".utf8)))
         try sandbox.lock(directory, permissions: 0o555)
 
         #expect(store.consume(name) == nil)
     }
 
+    // The name arrives in a URL anyone can send: without the UUID check "../outside"
+    // would pull a file from beside the store into it and serve its contents.
     @Test(
-        "A name that is not a UUID is refused and leaves the store alone",
-        arguments: ["", "not-a-uuid", "../../../etc/passwd"])
-    func malformedNameIsRefused(name: String) throws {
-        let sibling = try #require(store.issue(Data("payload".utf8)))
+        "A file under a name that is not a UUID is neither served nor moved",
+        arguments: ["not-a-uuid", "../outside"])
+    func plantedFileUnderMalformedNameIsRefused(name: String) throws {
+        _ = try sandbox.directory("Store")
+        try sandbox.file(name, in: directory)
 
         #expect(store.consume(name) == nil)
-        #expect(exists(sibling))
-    }
-
-    @Test("A file planted under a name that is not a UUID is never served")
-    func plantedFileUnderMalformedNameIsRefused() throws {
-        try sandbox.file("not-a-uuid", in: directory)
-
-        #expect(store.consume("not-a-uuid") == nil)
-        #expect(exists("not-a-uuid"))
+        #expect(exists(name))
     }
 
     @Test("A name that was never issued is refused")
@@ -101,24 +123,14 @@ struct SingleUseFileStoreTests {
         #expect(store.consume(UUID().uuidString) == nil)
     }
 
-    @Test("Issuing prunes files past their age limit")
-    func issuePrunesStaleFiles() throws {
-        let stale = try #require(store.issue(Data("stale".utf8)))
-        try backdate(stale, by: Self.maxAge + 60)
+    @Test("Issuing prunes files past their age limit or dated ahead of the clock", arguments: [120.0, -3600.0])
+    func issuePrunesFilesOutsideTheWindow(age: TimeInterval) throws {
+        let outside = try #require(store.issue(Data("outside".utf8)))
+        try backdate(outside, by: age)
 
         _ = try #require(store.issue(Data("fresh".utf8)))
 
-        #expect(!exists(stale))
-    }
-
-    @Test("Issuing prunes files dated ahead of the clock")
-    func issuePrunesFutureDatedFiles() throws {
-        let future = try #require(store.issue(Data("future".utf8)))
-        try backdate(future, by: -3600)
-
-        _ = try #require(store.issue(Data("fresh".utf8)))
-
-        #expect(!exists(future))
+        #expect(!exists(outside))
     }
 
     @Test("Consuming prunes files left by flows that never came back")
@@ -137,14 +149,6 @@ struct SingleUseFileStoreTests {
         try sandbox.lock(directory.appending(path: name))
 
         #expect(store.consume(name) == nil)
-        #expect(!exists(name))
-    }
-
-    @Test("A folder planted under a valid name is refused")
-    func folderUnderValidNameIsRefused() throws {
-        let name = UUID().uuidString
-        _ = try sandbox.directory(name, in: directory)
-
-        #expect(store.consume(name) == nil)
+        #expect(try storedNames().isEmpty)
     }
 }

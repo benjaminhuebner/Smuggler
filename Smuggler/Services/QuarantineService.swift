@@ -272,15 +272,13 @@ nonisolated struct QuarantineService: Sendable {
                 // Stopping here rather than letting an outer race cancel the walk is
                 // what keeps the files already freed in the reported result. The root
                 // is exempt: one syscall cannot overrun, so a late start still frees it.
-                if Self.isPastDeadline(deadline) {
+                if let deadline, ContinuousClock.now >= deadline {
                     result.timedOut = true
                     break
                 }
                 // Skipped so a link is neither counted nor reported; the no-follow
                 // syscall would refuse it anyway.
-                if let values = try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
-                    values.isSymbolicLink == true
-                {
+                if (try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
                     continue
                 }
                 removeQuarantineFromItem(itemURL, into: &result)
@@ -329,11 +327,6 @@ nonisolated struct QuarantineService: Sendable {
         case ELOOP: .symbolicLink(url)
         default: .systemError(url, code)
         }
-    }
-
-    private static func isPastDeadline(_ deadline: ContinuousClock.Instant?) -> Bool {
-        guard let deadline else { return false }
-        return ContinuousClock.now >= deadline
     }
 
     private func removeQuarantineFromItem(

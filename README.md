@@ -55,7 +55,7 @@ Smuggler does the same thing by drag and drop. It removes that one attribute, wr
 </td>
 <td valign="top">
 
-**Finder.** Right-click a file or folder and pick *Remove Quarantine* or *Remove Quarantine and Open* from the *Smuggler* submenu. The menu appears when at least one selected item carries the tag. Finder doesn't offer it inside iCloud Drive, a synced Desktop or Documents folder included, so use the window or the Services menu there.
+**Finder.** Right-click a file or folder and pick *Remove Quarantine* or *Remove Quarantine and Open* from the *Smuggler* submenu. The menu appears when at least one selected item carries the tag; a selection of more than 100 items gets it without being checked first. Finder doesn't offer it inside iCloud Drive, a synced Desktop or Documents folder included, so use the window or the Services menu there.
 
 </td>
 </tr>
@@ -87,7 +87,7 @@ brew install --cask benjaminhuebner/tap/smuggler
 
 Homebrew fetches that same `Smuggler.dmg`. The app is signed with a Developer ID and notarized, and it updates itself through Sparkle, whichever way you installed it. In Settings (<kbd>⌘,</kbd>) you choose whether it looks for updates on its own and whether it installs them without asking.
 
-For the Finder menu, open System Settings → General → Login Items & Extensions and switch Smuggler on under Finder extensions.
+The Finder menu switches itself on the first time Smuggler runs. To turn it off, or back on later, open System Settings → General → Login Items & Extensions and look for Smuggler in the Extensions list; a menu you switched off there stays off. The Services entry has its own switch under Keyboard → Keyboard Shortcuts → Services.
 
 > [!NOTE]
 > Smuggler itself opens on first launch without any of the friction it exists to remove: it is notarized, so Gatekeeper lets it through. It will never appear on the Mac App Store, because clearing an attribute on arbitrary paths needs an app that is not sandboxed.
